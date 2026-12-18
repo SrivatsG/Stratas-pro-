@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pbapi"
+version = "0.1.0"
+description = "Pickleball match intelligence API: matches, uploads, processing jobs, corrections, metrics and reports"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "pydantic>=2.6",
+    "python-multipart>=0.0.9",
+    "pyyaml>=6.0",
+    "numpy>=2.0",
+    "opencv-python>=4.10",
+    "pbml",
+    "pickleball-schemas",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2"]
+s3 = ["boto3>=1.35"]
+test = ["pytest>=8.0", "httpx>=0.27"]
+
+[project.scripts]
+pbapi = "pbapi.cli:main"
+
+[tool.setuptools]
+packages = ["pbapi", "pbapi.routers", "pbapi.pipeline", "pbapi.analytics"]
+
+[tool.setuptools.package-data]
+pbapi = ["report.css"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

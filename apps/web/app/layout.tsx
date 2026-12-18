@@ -7,6 +7,9 @@ const sans = Archivo({ subsets: ["latin"], axes: ["wdth"], variable: "--font-san
 const serif = Instrument_Serif({ subsets: ["latin"], weight: "400", style: ["italic", "normal"], variable: "--font-serif" });
 const mono = DM_Mono({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-mono" });
 
+// Render per request so each page carries the CSP nonce set in middleware.ts.
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "pickleballIQ",
   description: "Coach-first pickleball match intelligence: tracked rallies, evidence-linked findings, athlete development.",

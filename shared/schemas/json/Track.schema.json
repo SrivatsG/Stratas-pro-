@@ -1,0 +1,136 @@
+{
+  "$defs": {
+    "Team": {
+      "enum": [
+        "us",
+        "them"
+      ],
+      "title": "Team",
+      "type": "string"
+    },
+    "TrackPoint": {
+      "additionalProperties": false,
+      "properties": {
+        "t_ms": {
+          "minimum": 0,
+          "title": "T Ms",
+          "type": "integer"
+        },
+        "bbox_xyxy": {
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Bbox Xyxy",
+          "type": "array"
+        },
+        "court_xy_m": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Court Xy M"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        }
+      },
+      "required": [
+        "t_ms",
+        "bbox_xyxy",
+        "confidence"
+      ],
+      "title": "TrackPoint",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "default": "0.1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "track_id": {
+      "title": "Track Id",
+      "type": "string"
+    },
+    "match_id": {
+      "title": "Match Id",
+      "type": "string"
+    },
+    "player_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Player Id"
+    },
+    "team": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Team"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "points": {
+      "items": {
+        "$ref": "#/$defs/TrackPoint"
+      },
+      "title": "Points",
+      "type": "array"
+    },
+    "model_version": {
+      "title": "Model Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "track_id",
+    "match_id",
+    "points",
+    "model_version"
+  ],
+  "title": "Track",
+  "type": "object",
+  "$id": "pickleball/Track/0.1.0"
+}

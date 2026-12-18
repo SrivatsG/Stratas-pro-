@@ -1,0 +1,103 @@
+{
+  "$defs": {
+    "AnnotationStatus": {
+      "enum": [
+        "unreviewed",
+        "needs_review",
+        "verified",
+        "rejected"
+      ],
+      "title": "AnnotationStatus",
+      "type": "string"
+    },
+    "Provenance": {
+      "enum": [
+        "model_candidate",
+        "human_label",
+        "coach_verified",
+        "coach_corrected"
+      ],
+      "title": "Provenance",
+      "type": "string"
+    },
+    "Team": {
+      "enum": [
+        "us",
+        "them"
+      ],
+      "title": "Team",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "default": "0.1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "rally_id": {
+      "title": "Rally Id",
+      "type": "string"
+    },
+    "match_id": {
+      "title": "Match Id",
+      "type": "string"
+    },
+    "start_ms": {
+      "minimum": 0,
+      "title": "Start Ms",
+      "type": "integer"
+    },
+    "end_ms": {
+      "minimum": 0,
+      "title": "End Ms",
+      "type": "integer"
+    },
+    "winner": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Team"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "ended_by": {
+      "default": "unknown",
+      "enum": [
+        "winner",
+        "error",
+        "unknown"
+      ],
+      "title": "Ended By",
+      "type": "string"
+    },
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "annotation_status": {
+      "$ref": "#/$defs/AnnotationStatus",
+      "default": "unreviewed"
+    }
+  },
+  "required": [
+    "rally_id",
+    "match_id",
+    "start_ms",
+    "end_ms",
+    "confidence",
+    "provenance"
+  ],
+  "title": "Rally",
+  "type": "object",
+  "$id": "pickleball/Rally/0.1.0"
+}

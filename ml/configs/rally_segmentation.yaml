@@ -1,0 +1,37 @@
+component: rally_segmentation
+model_name: rally-segmenter
+status: provisional
+baseline: rules on tracks + ball (serve stance, ball dead / out of play); temporal model only if rules fall short
+data:
+  dataset: ds-rallies-v1
+  labels: rally start and end (ms), winner if verified, ended_by
+metrics: [boundary_f1, boundary_precision, boundary_recall, start.mean_abs_error_ms]
+tolerance_ms: 1000
+gates:
+  boundary_f1: {op: ">=", value: 0.90}
+  start.mean_abs_error_ms: {op: "<=", value: 500}
+
+# ---- training (pbml train --component rally_segmentation) ----
+model:
+  fps: 10.0                   # features are decimated to about this rate
+  crop_s: 90.0                # length of a training crop
+  hidden: 96
+  levels: 5                   # dilated conv blocks; receptive field doubles per level
+  kernel: 5
+  gru_layers: 1
+  dropout: 0.1
+decode:
+  smooth_ms: 500
+  min_rally_ms: 1500
+  merge_gap_ms: 1500
+  threshold: null             # null = tuned on val for best boundary F1 and stored with the checkpoint
+train:
+  epochs: 60
+  batch_size: 16
+  lr: 0.002
+  warmup_steps: 100
+  monitor: boundary_f1
+  mode: max
+  patience: 15
+  amp: false
+  workers: 0                  # features are in memory; worker processes would only add overhead

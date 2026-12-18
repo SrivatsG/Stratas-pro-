@@ -1,0 +1,85 @@
+{
+  "additionalProperties": false,
+  "description": "A human change to a model output. The original value is never overwritten.",
+  "properties": {
+    "schema_version": {
+      "default": "0.1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "correction_id": {
+      "title": "Correction Id",
+      "type": "string"
+    },
+    "object_type": {
+      "enum": [
+        "shot_event",
+        "rally",
+        "track"
+      ],
+      "title": "Object Type",
+      "type": "string"
+    },
+    "object_id": {
+      "title": "Object Id",
+      "type": "string"
+    },
+    "field": {
+      "title": "Field",
+      "type": "string"
+    },
+    "original_value": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Original Value"
+    },
+    "corrected_value": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Corrected Value"
+    },
+    "user_id": {
+      "title": "User Id",
+      "type": "string"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "review_status": {
+      "default": "pending",
+      "enum": [
+        "pending",
+        "accepted",
+        "rejected"
+      ],
+      "title": "Review Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "correction_id",
+    "object_type",
+    "object_id",
+    "field",
+    "original_value",
+    "corrected_value",
+    "user_id",
+    "created_at"
+  ],
+  "title": "Correction",
+  "type": "object",
+  "$id": "pickleball/Correction/0.1.0"
+}

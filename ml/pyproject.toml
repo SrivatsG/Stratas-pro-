@@ -1,0 +1,39 @@
+[project]
+name = "pbml"
+version = "0.2.0"
+description = "Pickleball ML pipeline toolkit: manifests, splits, sampling, training, metrics, release gates"
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.8,<3", "PyYAML>=6"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# Model training and evaluation. Install torch + torchvision first from the PyTorch index that
+# matches your GPU driver (see docs/ml_training.md); pip's default torch build has no CUDA on Windows.
+train = [
+    "torch>=2.6",
+    "torchvision>=0.21",
+    "transformers>=5.22,<6",
+    "trackers>=2.7,<3",
+    "supervision>=0.31",
+    "opencv-python>=4.10",
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "av>=14",                # reads the audio track for paddle-sound contacts (no ffmpeg install needed)
+    "scikit-learn>=1.5",
+    "lightgbm>=4.5,<5",
+    "mlflow>=3.0,<4",
+]
+
+[project.scripts]
+pbml = "pbml.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["pbml", "pbml.components"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: trains real models; needs the train extra and is much faster with a GPU"]

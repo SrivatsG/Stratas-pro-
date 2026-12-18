@@ -1,0 +1,3 @@
+# Frozen gold matches, one match_id per line.
+# Double-annotated and adjudicated. Used only by release gates: never for training,
+# threshold tuning or checkpoint selection. Add matches; never remove them.

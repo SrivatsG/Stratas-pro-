@@ -1,0 +1,170 @@
+# Metric glossary. Every number the dashboard or a report shows must have an entry here.
+# The API serves this file as-is (GET /api/v1/metrics/glossary) and the analytics engine reads
+# the constants below, so the definition a coach reads is the one the code uses.
+#
+# Change rules: any change to a formula, a constant or an inclusion rule bumps `version`.
+# Snapshots store the version they were computed with; matches computed with different
+# versions are flagged as not directly comparable.
+
+version: metrics-0.1.0
+
+constants:
+  kitchen_zone_m: 3.13        # within this distance of the net = "at the kitchen line" (2.13 m non-volley zone + 1.0 m)
+  baseline_zone_m: 5.2        # further than this from the net = "baseline" zone; in between = "transition"
+  position_gap_ms: 400        # a tracked position is used for a shot only if one exists within this time
+  kitchen_by_shot: 5          # "kitchen established" is judged at the first N shot contacts of the rally
+  short_rally_shots: 4        # rallies with at most this many shots are "short"
+  long_rally_shots: 9         # rallies with at least this many shots are "long"
+  min_sample: 5               # below this many rallies / shots a value is shown as "insufficient evidence"
+  occupancy_cell_m: 0.75      # heat-map cell size
+
+metrics:
+  - id: rally_count
+    name: Rallies
+    family: Match flow
+    definition: Number of rallies in the match record (model candidates and coach-entered, minus deleted ones).
+    formula: count(rallies)
+    requires: [rally boundaries]
+    caveats: Rallies the system missed are not counted until a coach adds them.
+    min_sample: 1
+
+  - id: rally_duration
+    name: Rally duration
+    family: Match flow
+    definition: End time minus start time of a rally. Mean, median and longest are reported.
+    formula: end_ms - start_ms
+    requires: [rally boundaries]
+    caveats: Boundaries from the model can be off by about a second; edited boundaries are exact to the frame the coach chose.
+    min_sample: 5
+
+  - id: rally_margin
+    name: Rally margin (momentum)
+    family: Match flow
+    definition: Running total of rallies won minus rallies lost by our team, in match order. Rallies with an unknown winner leave the line flat.
+    formula: cumulative sum of (+1 won, -1 lost, 0 unknown)
+    requires: [rally boundaries, rally winner]
+    caveats: Includes side-out rallies, so it is not the scoreboard.
+    min_sample: 5
+
+  - id: rallies_won
+    name: Rallies won
+    family: Match flow
+    definition: Rallies whose recorded winner is the team. Rallies with no recorded winner are excluded from both teams.
+    formula: count(rallies where winner = team)
+    requires: [rally winner]
+    caveats: Winner is entered or confirmed by a coach; it is not inferred from the scoreboard.
+    min_sample: 5
+
+  - id: serve_win_rate
+    name: Rallies won when serving
+    family: Match flow
+    definition: Share of rallies won by the team that hit the first shot of the rally, where that first shot is a serve.
+    formula: rallies won as server / rallies as server with a known winner
+    requires: [shot events with hitter, rally winner]
+    caveats: Needs the serve to be tagged and its hitter known.
+    min_sample: 5
+
+  - id: return_win_rate
+    name: Rallies won when returning
+    family: Match flow
+    definition: Share of rallies won by the team that did not serve.
+    formula: rallies won as returner / rallies as returner with a known winner
+    requires: [shot events with hitter, rally winner]
+    caveats: Same data needs as serving win rate.
+    min_sample: 5
+
+  - id: shot_distribution
+    name: Shot mix
+    family: Shot selection
+    definition: Count and share of shot events by class. "Unknown" is reported as its own class, never hidden or redistributed.
+    formula: count(shots where class = c) / count(shots)
+    requires: [shot events]
+    caveats: Model candidates and coach-verified labels are counted together; the verified share is shown next to the totals.
+    min_sample: 5
+
+  - id: unknown_share
+    name: Unknown share
+    family: Shot selection
+    definition: Share of shot events the system or the coach could not classify from this footage.
+    formula: count(shots where class = unknown) / count(shots)
+    requires: [shot events]
+    caveats: A high value means the shot mix is incomplete, not that the players hit unusual shots.
+    min_sample: 5
+
+  - id: dinks_per_rally
+    name: Dinks per rally
+    family: Shot selection
+    definition: A team's dinks divided by the number of rallies that have at least one tagged shot.
+    formula: count(dinks by team) / count(rallies with shots)
+    requires: [shot events with hitter]
+    caveats: Descriptive only; more or fewer dinks is not better by itself.
+    min_sample: 5
+
+  - id: third_shot_drop_share
+    name: Third-shot drop share
+    family: Shot selection
+    definition: Of the rallies a team served that reached a third shot, the share where the third shot was a drop.
+    formula: count(third shots = drop) / count(third shots by the serving team)
+    requires: [shot events with hitter, in rally order]
+    caveats: A missed or duplicated shot earlier in the rally shifts which shot is counted as third.
+    min_sample: 5
+
+  - id: contact_zone
+    name: Contact zones
+    family: Shot placement
+    definition: >
+      Court zone of the hitter at each shot contact. Kitchen = within 3.13 m of the net, baseline = more than
+      5.2 m from the net, transition = in between. Left and right are from the hitter's own view, facing the net.
+    formula: share of a team's located contacts in each of the six zones
+    requires: [shot events with hitter, player tracks, court calibration]
+    caveats: >
+      Uses the event's own court position when it has one, otherwise the hitter's tracked position within 0.4 s.
+      Contacts with neither are excluded and counted as "not located". Positions are the player's feet, not the paddle.
+    min_sample: 10
+
+  - id: court_occupancy
+    name: Court occupancy
+    family: Player movement
+    definition: Share of a player's tracked time spent in each 0.75 m cell of the court plane, during rallies.
+    formula: samples in cell / samples during rallies
+    requires: [player tracks with identity, court calibration]
+    caveats: Excludes time with no track. Calibration error moves every position; check calibration quality first.
+    min_sample: 50
+
+  - id: kitchen_established
+    name: Kitchen line established
+    family: Kitchen control
+    definition: >
+      A rally counts as "kitchen established" for a team when both of its players are within 3.13 m of the net
+      at the same moment, at one of the rally's first five shot contacts.
+    formula: rallies established / rallies where both players have a tracked position at those moments
+    requires: [shot events, player tracks with identity for both partners, court calibration]
+    caveats: A working proxy agreed for this product, not an official statistic. Checked only at shot contacts, so a brief arrival between shots can be missed.
+    min_sample: 5
+
+  - id: partner_spacing
+    name: Partner spacing
+    family: Doubles coverage
+    definition: Mean distance between the two partners at shot contacts during rallies, in metres.
+    formula: mean(distance(partner A, partner B)) over shot contacts where both are tracked
+    requires: [player tracks with identity for both partners, court calibration]
+    caveats: Descriptive. Says nothing about whether a gap was exploited.
+    min_sample: 20
+
+  - id: error_ended
+    name: Rallies lost on an error
+    family: Match flow
+    definition: Rallies the team lost that the coach marked as ended by an error.
+    formula: count(rallies where winner = other team and ended_by = error)
+    requires: [rally winner, rally ending marked by a coach]
+    caveats: Whether a rally ended on an error is the coach's judgement; forced and unforced errors are not separated.
+    min_sample: 5
+
+  - id: win_rate_by_length
+    name: Win rate by rally length
+    family: Decision support
+    definition: Share of rallies won in short rallies (4 shots or fewer) and in long rallies (9 shots or more).
+    formula: rallies won / rallies with a known winner, within each length band
+    requires: [shot events, rally winner]
+    caveats: Observational association only. Rally length is partly a result of how the rally went, not only a cause.
+    min_sample: 8

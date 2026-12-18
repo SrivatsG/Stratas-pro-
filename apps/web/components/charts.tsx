@@ -6,7 +6,7 @@
 // (secondary cue — the pair's tritan separation is only 6.1 ΔE). Every series is
 // also direct-labelled, so identity never relies on colour alone.
 
-import { SHOT_CLASSES, type ShotClass } from "@/lib/sample-data";
+import { SHOT_CLASSES, type ShotClass } from "@/lib/api";
 
 const Defs = () => (
   <defs>
@@ -17,7 +17,7 @@ const Defs = () => (
   </defs>
 );
 
-type H2HRow = { label: string; us: number; them: number; unit: string; better: "high" | "low" | "none"; n: string };
+export type H2HRow = { label: string; us: number | null; them: number | null; unit: string; better: "high" | "low" | "none"; n: string; insufficient?: boolean; info?: React.ReactNode };
 
 export function HeadToHead({ rows, us, them }: { rows: readonly H2HRow[]; us: string; them: string }) {
   return (
@@ -27,21 +27,23 @@ export function HeadToHead({ rows, us, them }: { rows: readonly H2HRow[]; us: st
         <span>{them} <i className="sw hatch" /></span>
       </div>
       {rows.map((r) => {
-        const max = Math.max(r.us, r.them) || 1;
-        const usLead = r.better === "none" ? null : r.better === "high" ? r.us > r.them : r.us < r.them;
-        const fmt = (v: number) => `${v}${r.unit}`;
+        // A value without enough samples is shown greyed with its count, never as a confident number.
+        const known = r.us !== null && r.them !== null && !r.insufficient;
+        const max = Math.max(r.us ?? 0, r.them ?? 0) || 1;
+        const usLead = !known || r.better === "none" ? null : r.better === "high" ? r.us! > r.them! : r.us! < r.them!;
+        const fmt = (v: number | null) => (v === null ? "—" : `${v}${r.unit}`);
         return (
-          <div className="h2h-row" key={r.label} title={`${r.label}: ${fmt(r.us)} vs ${fmt(r.them)} · ${r.n}`}>
+          <div className={`h2h-row ${known ? "" : "weak"}`} key={r.label} title={`${r.label}: ${fmt(r.us)} vs ${fmt(r.them)} · ${r.n}`}>
             <div className="h2h-values">
               <b className={usLead === true ? "lead" : ""}>{fmt(r.us)}</b>
-              <span>{r.label}</span>
+              <span>{r.label}{r.info}</span>
               <b className={usLead === false ? "lead" : ""}>{fmt(r.them)}</b>
             </div>
             <div className="h2h-bars" aria-hidden="true">
-              <div className="h2h-half left"><i style={{ width: `${(r.us / max) * 100}%` }} /></div>
-              <div className="h2h-half right"><i style={{ width: `${(r.them / max) * 100}%` }} /></div>
+              <div className="h2h-half left"><i style={{ width: `${((r.us ?? 0) / max) * 100}%` }} /></div>
+              <div className="h2h-half right"><i style={{ width: `${((r.them ?? 0) / max) * 100}%` }} /></div>
             </div>
-            <small>{r.n}</small>
+            <small>{r.insufficient ? `insufficient evidence · ${r.n}` : r.n}</small>
           </div>
         );
       })}
@@ -116,15 +118,15 @@ export function PointFlow({ flow, games }: { flow: { game: number; results: numb
 
 type ZoneShares = { kitchenL: number; kitchenR: number; transitionL: number; transitionR: number; baselineL: number; baselineR: number };
 
-export function ZoneMap({ shares, n, caption }: { shares: ZoneShares; n: number; caption: string }) {
+export function ZoneMap({ shares, n, caption, unit = "rallies", what = "contacts" }: { shares: ZoneShares; n: number; caption: string; unit?: string; what?: string }) {
   const W = 360, H = 300, x0 = 30, x1 = 330, yK = 40, yT = 120, yB = 205, yE = 280;
-  const max = Math.max(...Object.values(shares));
+  const max = Math.max(...Object.values(shares), 1e-9);
   const zone = (key: keyof ZoneShares, x: number, yTop: number, h: number, name: string) => {
     const v = shares[key];
     return (
       <g key={key}>
         <rect x={x + 1} y={yTop + 1} width={(x1 - x0) / 2 - 2} height={h - 2} rx="3" fill={`rgba(212,255,58,${(0.04 + Math.pow(v / max, 1.8) * 0.82).toFixed(3)})`}>
-          <title>{`${name}: ${v}% of contacts · n=${n} rallies`}</title>
+          <title>{`${name}: ${v}% of ${what} · n=${n} ${unit}`}</title>
         </rect>
         <text x={x + (x1 - x0) / 4} y={yTop + h / 2 + 2} textAnchor="middle" className={v / max > 0.72 ? "zone-val dark" : "zone-val"}>{v}%</text>
         <text x={x + (x1 - x0) / 4} y={yTop + h / 2 + 18} textAnchor="middle" className={v / max > 0.72 ? "zone-name dark" : "zone-name"}>{name}</text>
@@ -148,19 +150,19 @@ export function ZoneMap({ shares, n, caption }: { shares: ZoneShares; n: number;
         <line x1={x0} x2={x1} y1={yT} y2={yT} className="court-line strong" />
         <line x1={mid} x2={mid} y1={yT} y2={yE} className="court-line" />
       </svg>
-      <figcaption><span className="muted">{caption} · n = {n} rallies</span></figcaption>
+      <figcaption><span className="muted">{caption} · n = {n} {unit}</span></figcaption>
     </figure>
   );
 }
 
-export function ShotMix({ data }: { data: { cls: ShotClass; count: number; conf: number }[] }) {
+export function ShotMix({ data }: { data: { cls: ShotClass; count: number; conf: number | null }[] }) {
   const total = data.reduce((a, d) => a + d.count, 0);
-  const max = Math.max(...data.map((d) => d.count));
+  const max = Math.max(...data.map((d) => d.count), 1);
   const ordered = SHOT_CLASSES.map((c) => data.find((d) => d.cls === c)!).filter(Boolean);
   return (
     <div className="shotmix" role="table" aria-label="Shot classes by count with average model confidence">
       {ordered.map((d) => (
-        <div className={`shot-row ${d.cls === "unknown" ? "unknown" : ""}`} role="row" key={d.cls} title={`${d.cls}: ${d.count} shots (${((d.count / total) * 100).toFixed(1)}%)${d.conf ? ` · avg confidence ${d.conf.toFixed(2)}` : " · not classifiable from this angle"}`}>
+        <div className={`shot-row ${d.cls === "unknown" ? "unknown" : ""}`} role="row" key={d.cls} title={`${d.cls}: ${d.count} shots (${((d.count / total) * 100).toFixed(1)}%)${d.cls === "unknown" ? " · not classifiable from this footage" : d.conf ? ` · avg model confidence ${d.conf.toFixed(2)}` : " · all labelled by a person"}`}>
           <span role="cell" className="shot-name">{d.cls}</span>
           <span role="cell" className="shot-bar"><i style={{ width: `${(d.count / max) * 100}%` }} /></span>
           <span role="cell" className="shot-count tnum">{d.count}</span>

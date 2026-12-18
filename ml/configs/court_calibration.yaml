@@ -1,0 +1,43 @@
+component: court_calibration
+model_name: court-keypoints
+status: provisional  # thresholds set properly once a baseline and gold set exist
+baseline: manual clicks on 4-12 court landmarks, then a keypoint model pretrained on tennis courts
+output: court-to-image homography + calibration quality per match
+data:
+  dataset: ds-court-v1
+  sampling: {plan: sparse, every_s: 10}
+  labels: 12 landmarks (4 corners, 4 kitchen-line ends, 4 centre-line ends), occlusion flag per point
+metrics: [mean_px, max_px, calibrated_rate]
+slices: [venue, lighting, camera_height]
+gates:
+  mean_px: {op: "<=", value: 8}
+  max_px: {op: "<=", value: 20}
+  calibrated_rate: {op: ">=", value: 0.95}
+
+# ---- training (pbml train --component court_calibration) ----
+model:
+  backbone: resnet34          # resnet18 | resnet34 | resnet50, ImageNet-pretrained
+  pretrained: true
+  input_size: [544, 960]      # height, width; multiples of 32
+  sigma: 2.0                  # heatmap Gaussian, in 1/4-resolution pixels
+  decoder_channels: 128
+  init: null                  # a court_calibration checkpoint to start from, e.g. one trained on public court images
+augment:
+  scale: [0.8, 1.2]
+  translate: 0.08
+  hflip: 0.5                  # mirrors left/right landmarks; set 0 unless the camera is behind a baseline
+  brightness: 0.25
+  contrast: 0.25
+  saturation: 0.25
+eval:
+  keypoint_threshold: 0.3
+  ransac_px: 8.0
+  mode: per_item              # one homography per video (fixed camera); per_frame fits every frame on its own
+train:
+  epochs: 80
+  batch_size: 4
+  lr: 0.0005
+  backbone_lr_mult: 0.5
+  monitor: score_px           # mean reprojection error, with frames that cannot be calibrated charged 100 px
+  mode: min
+  patience: 15

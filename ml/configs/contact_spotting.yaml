@@ -1,0 +1,39 @@
+component: contact_spotting
+model_name: contact-spotter
+status: provisional
+baseline: ball direction change + nearest player within reach; learned spotting model later
+data:
+  dataset: ds-contacts-v1
+  sampling: {plan: windows, before_ms: 400, after_ms: 400, window_fps: 60}
+  labels: contact time (ms), hitter track id, or "cannot determine"
+metrics: [f1, mean_abs_error_ms, hitter_accuracy]
+tolerance_ms: 200
+gates:
+  f1: {op: ">=", value: 0.80}
+  hitter_accuracy: {op: ">=", value: 0.85}
+
+# ---- training (pbml train --component contact_spotting) ----
+model:
+  fps: 30.0                   # features are decimated to about this rate
+  crop_s: 8.0
+  sigma_frames: 1.0           # width of the time target around each contact
+  hitter_weight: 0.5          # weight of the hitter loss next to the contact loss
+  span_margin_ms: 500         # when only rallies are given, contacts count as labelled this far around them
+  hidden: 96
+  levels: 5
+  kernel: 5
+  gru_layers: 1
+  dropout: 0.1
+decode:
+  min_separation_ms: 150
+  threshold: null             # null = tuned on val for best F1 and stored with the checkpoint
+train:
+  epochs: 80
+  batch_size: 32
+  lr: 0.002
+  warmup_steps: 100
+  monitor: f1
+  mode: max
+  patience: 15
+  amp: false
+  workers: 0

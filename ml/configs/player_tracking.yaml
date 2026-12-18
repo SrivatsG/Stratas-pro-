@@ -1,0 +1,37 @@
+component: player_tracking
+model_name: player-tracker
+status: provisional
+baseline: ByteTrack / BoT-SORT on the detector output; parameters tuned, not trained
+data:
+  dataset: ds-tracks-v1
+  sampling: {plan: windows, note: full rallies at native fps}
+  labels: persistent player identity per rally
+metrics: [id_switches_per_10_rallies, track_coverage, idf1]
+slices: [venue, player_crossings]
+gates:
+  id_switches_per_10_rallies: {op: "<=", value: 1}
+  track_coverage: {op: ">=", value: 0.95}
+
+# ---- tuning (pbml train --component player_tracking runs the sweep on train + val) ----
+detector:
+  checkpoint: null            # required: a player_detection checkpoint, "pretrained" (COCO baseline) or "labels" (ground-truth boxes)
+  batch_size: 4
+tracker:
+  min_score: 0.1
+  lost_track_buffer_s: 1.0
+  track_activation_threshold: 0.5
+  high_conf_det_threshold: 0.5
+  minimum_iou_threshold: 0.1
+  minimum_consecutive_frames: 2
+  stitch_max_gap_s: 2.0       # join a track to one that ended nearby up to this long before; 0 disables
+  stitch_max_dist: 1.5        # in box heights
+  max_players: 4              # 2 for singles
+  court_margin_side_m: 1.5    # with a court calibration: detections off court by more than this are ignored
+  court_margin_end_m: 3.5     # ... and behind the baselines
+eval:
+  iou: 0.5
+sweep:                        # every combination is tried; the best IDF1 wins
+  lost_track_buffer_s: [0.5, 1.0, 2.0]
+  track_activation_threshold: [0.4, 0.6]
+  minimum_iou_threshold: [0.1, 0.3]
+  stitch_max_gap_s: [0.0, 2.0]

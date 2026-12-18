@@ -1,0 +1,44 @@
+component: ball_tracking
+model_name: ball-tracker
+status: provisional
+baseline: TrackNet-style heatmap model on 3 consecutive frames, pretrained on PadelTracker100 (CC BY 4.0)
+data:
+  dataset: ds-ball-v1
+  sampling: {plan: windows, before_ms: 600, after_ms: 600, window_fps: 60}
+  labels: ball centre per frame + visibility (visible, occluded, out of frame)
+metrics: [recall, precision, localisation_mean_px]
+slices: [ball_speed_band, background, lighting]
+gates:
+  recall: {op: ">=", value: 0.80}
+  precision: {op: ">=", value: 0.85}
+  localisation_mean_px: {op: "<=", value: 6}
+
+# ---- training (pbml train --component ball_tracking) ----
+model:
+  base_channels: 32           # 64 = original TrackNet width (about 4x the compute)
+  frame_width: 1280           # frames are resized to this width before the model sees them
+  crop: [288, 512]            # training crop, height x width, at that scale
+  sigma: 2.5                  # heatmap Gaussian in working pixels (about the ball's radius)
+  background: true            # also feed the clip's median frame (fixed camera)
+  init: null                  # a ball_tracking checkpoint to start from, e.g. one trained on PadelTracker100 with this same command
+augment:
+  scale: [0.85, 1.15]
+  hflip: 0.5
+  ball_crop_prob: 0.8         # share of crops that are placed around the ball
+  brightness: 0.2
+  contrast: 0.2
+  saturation: 0.2
+eval:
+  match_radius_px: 12.0       # a detection this close to the label counts as correct; pixels at a 1920-wide frame
+  stride: 1                   # 1 = every frame predicted in 3 overlapping windows and averaged
+  train_stride: 3             # cheaper validation while training
+  threshold: null             # null = tuned on val for best F1 and stored with the checkpoint
+train:
+  epochs: 60
+  batch_size: 4
+  accumulate: 2
+  lr: 0.001
+  warmup_steps: 300
+  monitor: f1
+  mode: max
+  patience: 12

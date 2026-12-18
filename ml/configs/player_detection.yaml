@@ -1,0 +1,43 @@
+component: player_detection
+model_name: player-detector
+status: provisional
+baseline: pretrained COCO person detector (RT-DETR or MMDetection, Apache-2.0); fine-tune only after error analysis
+licence_note: Ultralytics YOLO is AGPL-3.0, experiments only
+data:
+  dataset: ds-players-v1
+  sampling: {plan: uniform, fps: 1}
+  labels: boxes for the 4 players; visibility flag; spectators and officials not labelled
+metrics: [precision, recall, f1, ap50]
+slices: [venue, lighting, player_distance, occlusion]
+gates:
+  recall: {op: ">=", value: 0.95}
+  precision: {op: ">=", value: 0.90}
+
+# ---- training (pbml train --component player_detection) ----
+model:
+  checkpoint: PekingU/rtdetr_v2_r18vd   # Apache-2.0; rtdetr_v2_r34vd / r50vd are stronger and need more GPU memory
+  input_size: 640                       # square, multiple of 32
+  person_label: person                  # the checkpoint's class that players are trained as
+augment:
+  scale: [0.75, 1.25]
+  translate: 0.1
+  hflip: 0.5
+  brightness: 0.25
+  contrast: 0.25
+  saturation: 0.25
+eval:
+  iou: 0.5
+  min_score: 0.05
+  score_threshold: null       # null = tuned on val for best F1 and stored with the checkpoint
+train:
+  epochs: 40
+  batch_size: 4
+  accumulate: 4               # effective batch 16
+  lr: 0.0001
+  backbone_lr_mult: 0.1
+  warmup_steps: 300
+  grad_clip: 0.1
+  ema_decay: 0.999
+  monitor: ap50
+  mode: max
+  patience: 10

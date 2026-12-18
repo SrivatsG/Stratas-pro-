@@ -1,0 +1,55 @@
+component: shot_classification
+model_name: shot-classifier
+status: provisional
+baseline: short-clip model (about 1.2 s around contact) + pose and ball features, with an abstain threshold
+classes: [serve, return, dink, drive, drop, volley, lob, overhead, reset, unknown]
+data:
+  dataset: ds-shots-v1
+  sampling: {plan: windows, before_ms: 700, after_ms: 500, window_fps: 30}
+  labels: coach-approved taxonomy; "unknown" when the angle cannot support a call
+metrics: [macro_f1, per_class, unknown_rate, ece]
+abstain_threshold: 0.6  # below this confidence the class is reported as unknown
+slices: [venue, hitter_distance, rally_phase]
+gates:
+  macro_f1: {op: ">=", value: 0.70}
+  unknown_rate: {op: "<=", value: 0.15}
+  ece: {op: "<=", value: 0.08}
+  per_class.serve.recall: {op: ">=", value: 0.90}
+  per_class.dink.recall: {op: ">=", value: 0.75}
+
+# ---- training (pbml train --component shot_classification) ----
+model:
+  type: auto                  # lgbm | temporal | auto (train both, keep the better validation macro-F1)
+  fps: 30.0
+  before_ms: 700
+  after_ms: 500
+  use_pose: true              # uses the features' pose array when it exists; missing pose is handled
+  hidden: 96                  # temporal model
+  dropout: 0.2
+  n_estimators: 2000          # tree model (stops early on validation loss)
+  learning_rate: 0.03
+  num_leaves: 15
+  min_child_samples: 5
+  subsample: 0.8
+  colsample_bytree: 0.8
+  reg_lambda: 1.0
+  early_stopping_rounds: 100
+imbalance:
+  loss_weights: inv_sqrt      # none | inv_sqrt | inverse | effective
+  max_ratio: 20.0             # cap on largest / smallest class weight
+  sampler_power: 0.0          # temporal model only: 0 = natural sampling, 0.5 = square-root balanced, 1 = fully balanced
+  focal_gamma: 0.0            # temporal model only: > 0 adds a focal term
+  label_smoothing: 0.05       # temporal model only
+  min_train_count: 20         # classes with fewer training examples are trained as "unknown"
+  calibration: vector         # none | temperature | vector (temperature + per-class bias), fitted on val
+train:
+  epochs: 80
+  batch_size: 64
+  lr: 0.002
+  warmup_steps: 50
+  ema_decay: 0.99
+  monitor: macro_f1_raw
+  mode: max
+  patience: 15
+  amp: false
+  workers: 0

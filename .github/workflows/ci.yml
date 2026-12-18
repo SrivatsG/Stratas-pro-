@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: API, schemas and ML toolkit
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pickleball
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: pickleball
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pickleball" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+          pip install -e shared/schemas -e "ml[dev]" -e "apps/api[postgres,s3,test]" scipy
+      - name: Schema tests
+        run: pytest shared/schemas/tests -q
+      - name: API tests
+        run: pytest apps/api/tests -q
+      - name: ML toolkit tests (the ones that need PyTorch are skipped here)
+        run: pytest ml/tests -q
+      - name: Migrations apply to PostgreSQL, down and up again
+        env:
+          PB_ENV: test
+          PB_SECRET_KEY: ci-only-secret-ci-only-secret-ci-only-secret
+          PB_DATABASE_URL: postgresql+psycopg://pickleball:ci-only@localhost:5432/pickleball
+        run: |
+          pbapi migrate
+          pbapi migrate --down base
+          pbapi migrate
+
+  ml:
+    name: ML components (CPU PyTorch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -e shared/schemas -e "ml[dev,train]" -e "apps/api[test]"
+      - name: Component, inference and CVAT import tests
+        env:
+          MLFLOW_DISABLE_AGENT_HINT: "1"
+        run: pytest ml/tests -q
+      - name: Upload-to-report with the real pipeline
+        run: pytest apps/api/tests/test_integration_ml.py -q
+
+  web:
+    name: Dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
