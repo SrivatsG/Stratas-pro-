@@ -1,0 +1,94 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "default": "0.1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "match_id": {
+      "title": "Match Id",
+      "type": "string"
+    },
+    "workspace_id": {
+      "title": "Workspace Id",
+      "type": "string"
+    },
+    "asset_id": {
+      "title": "Asset Id",
+      "type": "string"
+    },
+    "date": {
+      "title": "Date",
+      "type": "string"
+    },
+    "event": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Event"
+    },
+    "format": {
+      "enum": [
+        "singles",
+        "doubles",
+        "mixed_doubles"
+      ],
+      "title": "Format",
+      "type": "string"
+    },
+    "team_us": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Team Us",
+      "type": "array"
+    },
+    "team_them": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Team Them",
+      "type": "array"
+    },
+    "camera_profile": {
+      "enum": [
+        "fixed_elevated",
+        "fixed_baseline",
+        "broadcast",
+        "other"
+      ],
+      "title": "Camera Profile",
+      "type": "string"
+    },
+    "rights_status": {
+      "enum": [
+        "authorised",
+        "pending",
+        "restricted"
+      ],
+      "title": "Rights Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "match_id",
+    "workspace_id",
+    "asset_id",
+    "date",
+    "format",
+    "team_us",
+    "team_them",
+    "camera_profile",
+    "rights_status"
+  ],
+  "title": "Match",
+  "type": "object",
+  "$id": "pickleball/Match/0.1.0"
+}

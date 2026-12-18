@@ -1,0 +1,218 @@
+{
+  "$defs": {
+    "AnnotationStatus": {
+      "enum": [
+        "unreviewed",
+        "needs_review",
+        "verified",
+        "rejected"
+      ],
+      "title": "AnnotationStatus",
+      "type": "string"
+    },
+    "Clip": {
+      "additionalProperties": false,
+      "properties": {
+        "start_ms": {
+          "minimum": 0,
+          "title": "Start Ms",
+          "type": "integer"
+        },
+        "end_ms": {
+          "minimum": 0,
+          "title": "End Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_ms",
+        "end_ms"
+      ],
+      "title": "Clip",
+      "type": "object"
+    },
+    "Provenance": {
+      "enum": [
+        "model_candidate",
+        "human_label",
+        "coach_verified",
+        "coach_corrected"
+      ],
+      "title": "Provenance",
+      "type": "string"
+    },
+    "ShotClass": {
+      "enum": [
+        "serve",
+        "return",
+        "dink",
+        "drive",
+        "drop",
+        "volley",
+        "lob",
+        "overhead",
+        "reset",
+        "unknown"
+      ],
+      "title": "ShotClass",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "default": "0.1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "event_id": {
+      "title": "Event Id",
+      "type": "string"
+    },
+    "match_id": {
+      "title": "Match Id",
+      "type": "string"
+    },
+    "rally_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rally Id"
+    },
+    "timestamp_ms": {
+      "minimum": 0,
+      "title": "Timestamp Ms",
+      "type": "integer"
+    },
+    "event_type": {
+      "default": "shot",
+      "enum": [
+        "shot",
+        "bounce",
+        "rally_start",
+        "rally_end"
+      ],
+      "title": "Event Type",
+      "type": "string"
+    },
+    "actor_track_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Actor Track Id"
+    },
+    "shot_class": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ShotClass"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "image_xy": {
+      "anyOf": [
+        {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Image Xy"
+    },
+    "court_xy_m": {
+      "anyOf": [
+        {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Court Xy M"
+    },
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "model_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model Version"
+    },
+    "annotation_status": {
+      "$ref": "#/$defs/AnnotationStatus",
+      "default": "unreviewed"
+    },
+    "source_clip": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Clip"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "event_id",
+    "match_id",
+    "timestamp_ms",
+    "confidence",
+    "provenance"
+  ],
+  "title": "ShotEvent",
+  "type": "object",
+  "$id": "pickleball/ShotEvent/0.1.0"
+}
