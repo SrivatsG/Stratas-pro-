@@ -2,7 +2,7 @@
 
 A coach-first, post-match analysis platform for pickleball. It turns authorised match video into a structured, reviewable record of a match — players, positions, rallies, shot events, court zones and outcomes — and from that into tactical findings, scouting reports and athlete development data.
 
-> **Status: working MVP on sample data.** The dashboard, API, processing pipeline, analytics and reports are built and tested end to end. No real match has been through it yet: the models that detect rallies and shots are trainable but untrained, so on real footage today players are tracked automatically and a person calibrates the court and tags rallies and shots. Requirement-by-requirement status: [`docs/requirements_status.md`](docs/requirements_status.md).
+> **Status (31 December 2026): working on real match video, on one laptop.** 32 matches or parts of matches have been processed, about 199 minutes from 21 videos, all doubles. Players are found and tracked automatically, and rallies and shot times are proposed from the sound of the paddle. A person still marks the court, names each player once and checks the proposals. Only 45 of 561 rallies have been checked so far, nearly all in one match, so treat other statistics as unchecked. None of our own models has been trained yet, and nothing is deployed.
 
 ---
 
@@ -19,11 +19,12 @@ A coach-first, post-match analysis platform for pickleball. It turns authorised 
 
 | Route | What it does |
 |---|---|
-| `/` | Landing page: one rally played by scrolling, with the analysis layers switching on shot by shot. Uses labelled sample numbers. |
-| `/login` | Sign in or create an account and workspace. |
-| `/dashboard/matches` | Match library with live processing states. New match: players, video, and a rights confirmation that blocks upload until ticked. |
+| `/` | Landing page: one court pulled apart, by scrolling, into the layers the product works in. No sample match or numbers. |
+| `/login` | Sign in or create an account and workspace, by email and password or with Google. Google appears once its keys are set: [`docs/runbooks/google-sign-in.md`](docs/runbooks/google-sign-in.md). |
+| `/dashboard/matches` | Match library with live processing states. New match: doubles or singles, whole court or one side in view, players, video, and a rights confirmation that blocks upload until ticked. |
 | `/dashboard/matches/{id}` | Review workspace. **Overview**: scoreboard, video with tracking overlays, timeline, match stats, momentum. **Rallies**: explorer, shot list, corrections that keep the original. **Court**: contact zones, occupancy maps. **Shots**: mix per team and player. **Insights**: evidence-linked cards with feedback. **Setup**: court calibration, player identities, processing record, details, history, exports, deletion. |
 | `/dashboard/matches/{id}/report` | Printable report (save as PDF) with definitions and version lineage; CSV exports. |
+| `/dashboard/matches/group/{id}` | One match filmed in several videos, shown as one. A player's totals add up only the parts they play in. |
 | `/dashboard/review` | Review queue: the model's least certain calls across matches. |
 | `/dashboard/players`, `/dashboard/opponents` | Multi-match profiles; opponent tendencies once two matches are analysed. |
 | `/dashboard/settings` | Workspace: members and roles, retention, training opt-in, audit trail. |
@@ -82,12 +83,13 @@ To record the dashboard walkthrough: `WALKTHROUGH=1 npm --prefix apps/web exec -
 |---|---|
 | Web | Next.js 15, React 19, TypeScript; hand-written SVG charts; HTML5 video with a canvas overlay |
 | API | FastAPI, SQLAlchemy 2, Alembic migrations |
-| Database | PostgreSQL in production; SQLite for local work and tests |
-| Storage | S3-compatible object storage with presigned uploads; a local folder in development |
+| Database | SQLite today; PostgreSQL planned for production |
+| Storage | A local folder today; S3-compatible object storage with presigned uploads planned for production |
 | Jobs | A durable queue in the database and a worker process (see [`docs/adr`](docs/adr/README.md) for why not Redis + Celery yet) |
-| ML | PyTorch, RT-DETRv2, ByteTrack, LightGBM; MLflow for experiments |
+| ML, in use | PyTorch, RT-DETRv2 (ready-made player detector), ByteTrack, clothing colours to tell players apart, paddle-sound detection for rallies and shots |
+| ML, written but untrained | Court, ball, rally, contact and shot models, including LightGBM; MLflow for experiments |
 | Analytics | Plain Python from a versioned metric glossary; rule-based insights, no language model |
-| Deploy | Docker images and a compose file; GitHub Actions CI |
+| Deploy | Docker images and a compose file, not run yet; GitHub Actions CI |
 
 ## Repository layout
 
@@ -130,6 +132,8 @@ docs/                   context, requirements status, runbooks, governance, anno
 
 ## Data
 
+Videos, databases, trained models and secrets are never committed. A copy of this repository contains no match footage.
+
 There is no public pickleball match-video dataset with rally or shot labels. The plan is:
 
 - **Own footage first:** fixed, elevated, full-court camera; signed player consent. Used for training and for a frozen, match-level gold test set.
@@ -140,17 +144,17 @@ Professional tour footage is not scraped; it requires a licence. Details in [`do
 
 ## Roadmap
 
-1. **Footage and people** — footage rights and 1–2 fixed-camera matches; a coach to confirm the shot definitions in the handbook.
-2. **Release 0 on real footage** — upload those matches, check player tracking and manual calibration on them, tag a few rallies. Go / reduced scope / pause.
+1. **Consent and definitions** — written player consent for the footage already recorded; a coach to confirm the shot definitions in the handbook.
+2. **Check what has been processed** — verify rallies and shots in more of the 32 processed matches, and measure tracking and serve results beyond the one match used to tune them. Go / reduced scope / pause.
 3. **Label and train** — label per the handbook, freeze a gold set, train the court, detection and ball models, then rallies, contacts and shots; release only what passes its gate.
 4. **Pilot** — 3–5 coaches on a deployed stack; measure review time, corrections per match and which insights get used.
 5. **v1** — clip export and share links, more insight rules, model registry and staged rollout, natural-language questions over verified events.
 
 ## Design
 
-- Palette: midnight black surfaces, soft ivory type, neon lime as the only accent (your team, the ball, active states).
-- Type: Archivo (text at 100% width, display at 125%), Instrument Serif italic for commentary, DM Mono for data.
-- Team encoding in charts: our team solid lime; opponents ivory with a hatch or dashed outline, always with direct labels.
+- Palette, from the Stratas logo: teal-black surfaces, white text and three accents. Orange for buttons, links and items waiting for review; lime for our team and good results; cyan for opponents.
+- Type: Archivo (text at 100% width, display at 125%), Exo 2 italic for the wordmark and landing headings, Instrument Serif italic for commentary, DM Mono for data.
+- Team encoding in charts: our team solid lime; opponents cyan with a hatch or dashed outline, always with direct labels.
 
 ## Licence
 
