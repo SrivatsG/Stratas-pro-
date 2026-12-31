@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { api, type Match, type Track } from "@/lib/api";
 import { clock } from "@/lib/format";
 
-type Person = { id: string; name: string; team: string };
+type Person = { id: string; name: string; team: string; in_view: boolean };
 type Summary = { named: number; to_check: number; unnamed: number; from_person: number; serves: number };
 type Props = {
   match: Match; tracks: Track[]; playhead: number; everyone: Person[]; canEdit: boolean; busy: boolean;
@@ -19,7 +19,11 @@ export default function WhoIsWho({ match, tracks, playhead, everyone, canEdit, b
   const [filter, setFilter] = useState<Filter>("all");
   const onScreen = useMemo(() => tracks.filter((t) => t.start_ms <= playhead + 150 && t.end_ms >= playhead - 150), [tracks, playhead]);
   const byPerson = new Set(tracks.filter((t) => t.assigned_by === "person" && t.match_player_id).map((t) => t.match_player_id));
-  const ready = everyone.length > 0 && everyone.every((p) => byPerson.has(p.id));
+  // Only players in the picture need a name; anyone you did name was evidently there.
+  const needed = everyone.filter((p) => p.in_view || byPerson.has(p.id));
+  const missing = needed.filter((p) => !byPerson.has(p.id));
+  const ready = needed.length > 0 && missing.length === 0;
+  const names = (list: Person[]) => list.map((p) => p.name).join(", ").replace(/, ([^,]*)$/, " and $1");
   const named = tracks.filter((t) => t.match_player_id).length;
   const toCheck = tracks.filter((t) => t.needs_check).length;
   const auto = tracks.some((t) => t.assigned_by === "auto");
@@ -63,7 +67,7 @@ export default function WhoIsWho({ match, tracks, playhead, everyone, canEdit, b
           <section className="who-seed" aria-label="Name each player once">
             <h3>Name each player once</h3>
             <p className="dim small">
-              Pause the video where all four players are in view. Turn on the <b>Players</b> overlay to see each box&rsquo;s number,
+              Pause the video where {needed.length > 1 ? <>{names(needed)} are</> : <>{names(needed)} is</>} in view. Turn on the <b>Players</b> and <b>Unnamed</b> overlays to see each box&rsquo;s number,
               then say who each one is. The other tracks are then named from the colours each player wears and where they stand.
             </p>
             <div className="who-now">
@@ -75,12 +79,12 @@ export default function WhoIsWho({ match, tracks, playhead, everyone, canEdit, b
                   ))}
                 </ul>
               )}
-              {onScreen.length > 0 && onScreen.length < everyone.length && (
-                <p className="small dim">Only {onScreen.length} of {everyone.length} players are tracked here. Name these, then find a moment with the others.</p>
+              {onScreen.length > 0 && onScreen.length < needed.length && (
+                <p className="small dim">Only {onScreen.length} of {needed.length} players are tracked here. Name these, then find a moment with the others.</p>
               )}
             </div>
             <ul className="who-players" aria-label="Players named by you">
-              {everyone.map((p) => <li key={p.id} className={byPerson.has(p.id) ? "on" : ""}>{byPerson.has(p.id) ? "✓" : "○"} {p.name}</li>)}
+              {needed.map((p) => <li key={p.id} className={byPerson.has(p.id) ? "on" : ""}>{byPerson.has(p.id) ? "✓" : "○"} {p.name}</li>)}
             </ul>
             <div className="who-actions">
               <button className="btn primary small" disabled={!canEdit || busy || !ready} onClick={() => void nameAll()}
@@ -89,6 +93,11 @@ export default function WhoIsWho({ match, tracks, playhead, everyone, canEdit, b
               </button>
               <button className="btn small ghost" disabled={!canEdit || busy || named === 0} onClick={clearAll}>Clear all names</button>
             </div>
+            {canEdit && missing.length > 0 && (
+              <p className="small who-why" role="status">To use this, first name {names(missing)}. {match.view === "one_side"
+                ? "Never in the picture? Untick them under “What the camera sees”."
+                : "Never in the picture? Choose “One side” under “What the camera sees” and untick them."}</p>
+            )}
             {problem && <p className="form-error small" role="alert">{problem}</p>}
             {summary && (
               <p className="who-summary small" role="status">

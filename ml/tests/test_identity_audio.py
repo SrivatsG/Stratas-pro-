@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from pbml.components import audio_contacts as ac
 from pbml.components import player_identity as pi
@@ -66,3 +67,73 @@ def test_paddle_sounds_make_rallies_without_the_serve_bounces():
     assert [round(h["t"], 1) for h in rallies[0]["hits"]] == [round(t, 1) for t in rally1]
     assert stats["serve_bounces"] == 3 and stats["lone"] == 1
     assert rallies[0]["start_s"] < rally1[0] < rallies[0]["end_s"] and rallies[0]["end_s"] > rally1[-1]
+
+
+def _hits(times, db=30.0):
+    return [{"t": float(t), "db": db} for t in times]
+
+
+def test_rally_ends_follow_live_play_and_odd_rallies_are_tagged():
+    step = ac.DEFAULTS["live_step_s"]
+    duration = 90.0
+    live = np.zeros(int(duration / step) + 1, bool)
+    live[int(13.0 / step):int(16.0 / step)] = True      # soft dinks go on for 3 s after the last loud hit at 13 s
+    live[int(30.0 / step):int(40.0 / step)] = True      # play looks live for a long time: capped at last hit + 4 s
+    live[int(50.0 / step):int(56.0 / step)] = True      # live up to the next rally: stops 2 s before its first hit
+    sounds = _hits([0.6, 1.5,                           # the video starts mid-point
+                    10, 11, 12, 13, 30, 31, 50, 51, 56.5, 57.5,
+                    70, 71, 75, 76,                     # a 4 s silence inside: maybe two points
+                    88.5, 89.2])                        # runs past the end of the file
+    rallies, stats = ac.group_rallies(sounds, live=live, duration_s=duration)
+    by_first = {round(r["hits"][0]["t"], 1): r for r in rallies}
+    assert by_first[10.0]["end_s"] == pytest.approx(16.5, abs=0.15)          # 16 s live + 0.5 s pad
+    assert by_first[30.0]["end_s"] == pytest.approx(35.0, abs=0.15)          # last hit 31 + 4
+    assert by_first[50.0]["end_s"] == pytest.approx(54.5, abs=0.15)          # next rally at 56.5 - 2
+    assert by_first[56.5]["end_s"] == pytest.approx(58.5, abs=0.05)          # not live: last hit + 1 s, unchanged
+    assert by_first[0.6]["tags"] == [ac.TAG_CUT_START]
+    assert by_first[70.0]["tags"] == [ac.TAG_TWO_POINTS]
+    assert by_first[88.5]["tags"] == [ac.TAG_CUT_END] and by_first[88.5]["end_s"] <= duration
+    assert by_first[10.0]["tags"] == [] and stats["tagged_two_points"] == 1
+    # without a live-play track nothing moves
+    plain, _ = ac.group_rallies(sounds, duration_s=duration)
+    assert {round(r["hits"][0]["t"], 1): round(r["end_s"], 2) for r in plain}[10.0] == 14.0
+
+
+def _player(xs, ys, t0, t1):
+    pts, t = [], t0
+    k = 0
+    while t < t1:
+        pts.append({"t_ms": int(round(t * 1000)), "court_xy_m": [float(xs(k)), float(ys(k))]})
+        t += 0.1
+        k += 1
+    return pts
+
+
+def test_live_play_reads_movement_and_distance_from_the_net():
+    net = ac.NET_Y_M
+    tracks = []
+    for i, (x0, y0, yb) in enumerate([(-1.5, net - 1.5, 0.3), (1.5, net - 1.5, 0.3), (-1.5, net + 1.5, 13.1), (1.5, net + 1.5, 13.1)]):
+        # 0-10 s: at the kitchen, darting side to side (live); 10-20 s: standing still at the baseline (dead)
+        live_part = _player(lambda k, x0=x0: x0 + 0.3 * np.sin(2.1 * k), lambda k, y0=y0: y0, 0.0, 10.0)
+        dead_part = _player(lambda k, x0=x0: x0, lambda k, yb=yb: yb, 10.0, 20.0)
+        tracks.append({"track_id": str(i), "points": live_part + dead_part})
+    live = ac.live_play([], tracks, 20.0)
+    step = ac.DEFAULTS["live_step_s"]
+    assert live[int(2 / step):int(8 / step)].all()
+    assert not live[int(12 / step):int(18 / step)].any()
+    assert ac.live_play([], None, 20.0) is None
+    assert ac.live_play([], [{"points": [{"t_ms": 0, "court_xy_m": None}] * 5}], 20.0) is None
+
+
+def test_bounces_inside_a_rally_are_dropped_by_their_sound():
+    hit = {"db": 30.0, "rise_db": 28.0, "body_db": 11.0}
+    bounce = {"db": 22.5, "rise_db": 5.0, "body_db": -5.0}
+    assert ac.hit_score(hit) > 0.5 > ac.DEFAULTS["min_hit_score"] > ac.hit_score(bounce)
+    assert ac.hit_score({"t": 1.0, "db": 30.0}) is None
+    rally = {"start_s": 0.5, "end_s": 6.0, "hits": [{"t": 1.0, **hit}, {"t": 2.0, **bounce}, {"t": 3.0, **hit}, {"t": 4.0, "db": 25.0}]}
+    assert ac.drop_bounces([rally]) == 1
+    assert [h["t"] for h in rally["hits"]] == [1.0, 3.0, 4.0]          # a sound without a description is kept
+    assert (rally["start_s"], rally["end_s"]) == (0.5, 6.0)
+    short = {"hits": [{"t": 1.0, **bounce}, {"t": 2.0, **bounce}]}
+    assert ac.drop_bounces([short]) == 0 and len(short["hits"]) == 2   # never below two hits
+    assert ac.drop_bounces([{"hits": [{"t": 1.0, **bounce}] * 3 + [{"t": 4.0, **hit}] * 2}], {"min_hit_score": 0}) == 0

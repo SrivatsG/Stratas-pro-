@@ -6,6 +6,7 @@
   seed-demo   create the demo workspace with simulated sample matches
   purge       delete matches older than their workspace's retention period
   stats       print queue, cost, drift and trust numbers as JSON
+  training-data    package the checked rallies and shots into a dataset version for `pbml train`
   describe-tracks  add clothing descriptions to a processed match's tracks (for matches processed before them)
 """
 
@@ -131,6 +132,28 @@ def _describe_tracks(args: argparse.Namespace) -> int:
     return 0
 
 
+def _training_data(args: argparse.Namespace) -> int:
+    from pbml.cli import ML_DIR
+
+    from .training_data import PackageError, package
+
+    with _context().session_factory() as db:
+        try:
+            made = package(db, args.name, ML_DIR)
+        except PackageError as exc:
+            print(exc)
+            return 1
+    for m in made["matches"]:
+        print(f"{m['split']:<6}{m['rallies']:>4} rallies {m['shots']:>5} shots   {m['title']} ({m['recording']})")
+    for title, why in made["skipped"]:
+        print(f"note  {title}: {why}")
+    print("shot types to train on:", ", ".join(f"{c} {n}" for c, n in made["train_classes"].items()) or "none")
+    print(f"written to {made['folder']}")
+    if "val" not in made["recordings"].values():
+        print("not enough to train yet: checked rallies from at least 2 different recordings are needed, 3 to also test the result")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(prog="pbapi", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -156,6 +179,9 @@ def main(argv: list[str] | None = None) -> int:
     st = sub.add_parser("stats", help="print queue, cost, drift and trust numbers as JSON")
     st.add_argument("--days", type=int, default=7)
     st.set_defaults(fn=_stats)
+    td = sub.add_parser("training-data", help="package checked rallies and shots into a dataset for `pbml train`")
+    td.add_argument("--name", required=True, help="dataset version, e.g. ds-v1; a version is never overwritten")
+    td.set_defaults(fn=_training_data)
     dt = sub.add_parser("describe-tracks", help="add clothing descriptions to a processed match's tracks")
     dt.add_argument("match_id")
     dt.set_defaults(fn=_describe_tracks)

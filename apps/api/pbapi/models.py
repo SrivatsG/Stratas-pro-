@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base, utcnow
@@ -28,6 +28,7 @@ PROVENANCES = ("model_candidate", "human_label", "coach_verified", "coach_correc
 ANNOTATION_STATUSES = ("unreviewed", "needs_review", "verified", "rejected")
 FORMATS = ("singles", "doubles", "mixed_doubles")
 CAMERA_PROFILES = ("fixed_elevated", "fixed_baseline", "broadcast", "other")
+VIEWS = ("full", "one_side")                 # what the camera sees of the court
 TEAMS = ("us", "them")
 ENDED_BY = ("winner", "error", "unknown")
 
@@ -49,7 +50,8 @@ class User(Base):
     id: Mapped[str] = _pk()
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
-    password_hash: Mapped[str] = mapped_column(String(300), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(300), nullable=False)   # a random, unusable password for Google-only accounts
+    google_sub: Mapped[str | None] = mapped_column(String(255), unique=True, index=True)   # Google's id, once Google sign-in is used
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = _created()
 
@@ -99,6 +101,17 @@ class Player(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class MatchGroup(Base):
+    """One match filmed in several parts. Each part is a Match with its own video, court and players."""
+
+    __tablename__ = "match_groups"
+    id: Mapped[str] = _pk()
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = _created()
+
+
 class Match(Base):
     __tablename__ = "matches"
     id: Mapped[str] = _pk()
@@ -107,6 +120,13 @@ class Match(Base):
     date: Mapped[str | None] = mapped_column(String(10))                 # ISO date
     format: Mapped[str] = mapped_column(String(20), default="doubles", nullable=False)
     camera_profile: Mapped[str] = mapped_column(String(20), default="fixed_elevated", nullable=False)
+    view: Mapped[str] = mapped_column(String(10), default="full", server_default="full", nullable=False)
+    camera_moved: Mapped[bool | None] = mapped_column(Boolean)           # measured when processing; None = not checked yet
+    camera_still: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)   # a person says it did not move
+    group_id: Mapped[str | None] = mapped_column(ForeignKey("match_groups.id", ondelete="SET NULL"), index=True)   # set when this is one part of a longer match
+    group_position: Mapped[int | None] = mapped_column(Integer)          # 1-based order within the group
+    clip_start_ms: Mapped[int | None] = mapped_column(Integer)           # only this part of the video is the match; None = from its start
+    clip_end_ms: Mapped[int | None] = mapped_column(Integer)             # None = to its end
     court: Mapped[str | None] = mapped_column(String(100))
     score: Mapped[list | None] = mapped_column(JSON)                     # [{"us": 11, "them": 7}, ...]
     rights_status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
@@ -124,6 +144,25 @@ class Match(Base):
     players: Mapped[list["MatchPlayer"]] = relationship(
         back_populates="match", cascade="all, delete-orphan", order_by="MatchPlayer.team, MatchPlayer.position", lazy="selectin")
 
+    group: Mapped[MatchGroup | None] = relationship(lazy="joined")
+
+    @property
+    def clip(self) -> tuple[int, int | None] | None:
+        """(start_ms, end_ms) of the video that belongs to this match, or None for all of it."""
+        if self.clip_start_ms is None and self.clip_end_ms is None:
+            return None
+        return self.clip_start_ms or 0, self.clip_end_ms
+
+    @property
+    def camera_unsteady(self) -> bool:
+        """The camera moved, so a court marked on one frame does not fit the others."""
+        return bool(self.camera_moved) and not self.camera_still
+
+    @property
+    def players_in_view(self) -> list["MatchPlayer"]:
+        """The players the camera can see: all of them, unless it films one side of the court."""
+        return [p for p in self.players if self.view != "one_side" or p.in_view]
+
 
 class MatchPlayer(Base):
     """One of the (up to four) people on court in a match."""
@@ -136,6 +175,7 @@ class MatchPlayer(Base):
     position: Mapped[int] = mapped_column(Integer, nullable=False)       # 0 | 1 within the team
     player_id: Mapped[str | None] = mapped_column(ForeignKey("players.id", ondelete="SET NULL"), index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
+    in_view: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)   # matters for one-sided footage only
 
     match: Mapped[Match] = relationship(back_populates="players")
 

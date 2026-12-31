@@ -3,21 +3,29 @@
 import { useEffect, useRef, useState } from "react";
 import { COURT } from "@/components/review/CourtMap";
 import { api, type Calibration, type Landmark } from "@/lib/api";
-import { clock } from "@/lib/format";
+import { clock, dateTime } from "@/lib/format";
 
 type Fit = { notes: string[]; outliers: string[]; per_landmark: Record<string, { px: number; m: number }> };
-type Props = { matchId: string; videoUrl: string | null; playhead: number; calibration: Calibration | null; landmarks: Landmark[]; canEdit: boolean; onSaved: (c: Calibration) => void };
+type Props = { matchId: string; videoUrl: string | null; playhead: number; calibration: Calibration | null; landmarks: Landmark[]; canEdit: boolean; oneSide: boolean; onSaved: (c: Calibration) => void };
 
 const QUALITY: Record<string, string> = {
   good: "Good: positions are reliable to about 15 cm.", fair: "Fair: positions are approximate. Add or fix landmarks to improve it.",
   poor: "Poor: positions are not used for metrics. Re-mark the landmarks.", none: "Not calibrated.",
 };
 
-/** Mark court landmarks on a frame of the video. Four are enough to fit; six or more give a measured quality. */
-export default function CalibrationEditor({ matchId, videoUrl, playhead, calibration, landmarks, canEdit, onSaved }: Props) {
+/** Mark court landmarks on a frame of the video. Four are enough to fit; six or more give a measured quality.
+ *  A landmark outside the picture is marked as such, so nobody has to guess where it would be. */
+export default function CalibrationEditor({ matchId, videoUrl, playhead, calibration: stored, landmarks: all, canEdit, oneSide, onSaved }: Props) {
+  const [own, setOwn] = useState<Calibration | null>(null);      // our own save, shown at once while the page reloads
+  const calibration = own && (!stored || own.created_at > stored.created_at) ? own : stored;
   const videoRef = useRef<HTMLVideoElement>(null);
   const [points, setPoints] = useState<Record<string, [number, number]>>(calibration?.landmarks ?? {});
-  const [active, setActive] = useState<string>(landmarks[0]?.name ?? "");
+  // One-sided footage: only the half nearest the camera is asked for (plus anything already marked further away).
+  const landmarks = all.filter((l) => !oneSide || l.name.startsWith("near_") || l.name in points);
+  const numberOf = (name: string) => all.findIndex((l) => l.name === name) + 1;
+  const [absent, setAbsent] = useState<Set<string>>(() => new Set(calibration ? all.map((l) => l.name).filter((n) => !(n in calibration.landmarks)) : []));
+  const [active, setActive] = useState<string>(all.find((l) => !(l.name in (calibration?.landmarks ?? {})))?.name ?? all[0]?.name ?? "");
+  const savedId = useRef(calibration?.id);
   const [size, setSize] = useState<{ w: number; h: number } | null>(calibration ? { w: calibration.image_width, h: calibration.image_height } : null);
   const [frameMs, setFrameMs] = useState(calibration?.frame_ms ?? Math.round(playhead));
   const [fit, setFit] = useState<Fit | null>(null);
@@ -25,6 +33,13 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
 
+  // The court was calibrated elsewhere (a new processing run): start from that. Our own save keeps its result on screen.
+  useEffect(() => {
+    if (!calibration || calibration.id === savedId.current) return;
+    savedId.current = calibration.id;
+    setPoints(calibration.landmarks); setFit(null); setDirty(false);
+    setAbsent(new Set(all.map((l) => l.name).filter((n) => !(n in calibration.landmarks))));
+  }, [calibration, all]);
   useEffect(() => { if (videoRef.current) videoRef.current.currentTime = frameMs / 1000; }, [frameMs]);
 
   const place = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -34,9 +49,19 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
     const next = { ...points, [active]: [Math.round(x * 10) / 10, Math.round(y * 10) / 10] as [number, number] };
     setPoints(next);
     setDirty(true);
+    const seen = new Set(absent); seen.delete(active); setAbsent(seen);
+    advance(next, seen);
+  };
+  const advance = (placed: typeof points, gone: Set<string>) => {
     const order = landmarks.map((l) => l.name);
-    const following = [...order.slice(order.indexOf(active) + 1), ...order].find((n) => !(n in next));
+    const following = [...order.slice(order.indexOf(active) + 1), ...order].find((n) => !(n in placed) && !gone.has(n));
     if (following) setActive(following);
+  };
+  const drop = (name: string) => { const next = { ...points }; delete next[name]; setPoints(next); setDirty(true); return next; };
+  const notInPicture = () => {
+    const gone = new Set(absent).add(active);
+    setAbsent(gone);
+    advance(active in points ? drop(active) : points, gone);
   };
   const save = async () => {
     if (!size) return;
@@ -44,12 +69,21 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
     try {
       const out = await api.put<{ calibration: Calibration; fit: Fit }>(`/matches/${matchId}/calibration`,
         { landmarks: points, image_width: size.w, image_height: size.h, frame_ms: frameMs });
+      savedId.current = out.calibration.id;
+      setOwn(out.calibration);
       setFit(out.fit); setError(null); setDirty(false);
       onSaved(out.calibration);
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
   const count = Object.keys(points).length;
+  // A corner that is cut off tends to be clicked at the very border of the picture, which bends the whole court.
+  const atEdge = size ? Object.entries(points).filter(([, [x, y]]) => x < size.w * 0.01 || y < size.h * 0.01 || x > size.w * 0.99 || y > size.h * 0.99).map(([n]) => n) : [];
+  const label = (name: string) => name.replaceAll("_", " ");
+  const status = !canEdit ? "Your role can view this but not change it."
+    : count < 4 ? `Mark ${4 - count} more point${count === 3 ? "" : "s"} to save. Six or more is better.`
+      : dirty ? "Not saved yet."
+        : calibration ? `Saved ${dateTime(calibration.created_at)}. Move or add a point to save again.` : "Nothing to save yet.";
   const lines = !dirty && calibration?.lines && size ? calibration.lines : null;
   const kx = calibration && size ? size.w / calibration.image_width : 1, ky = calibration && size ? size.h / calibration.image_height : 1;
   // Mini court: which landmark is which.
@@ -67,7 +101,7 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
                 aria-label="Video frame. Click to place the selected court landmark.">
                 {lines?.map((line, i) => <polyline key={i} points={line.map(([x, y]) => `${x * kx},${y * ky}`).join(" ")} className="calib-line" style={{ strokeWidth: size.w / 500 }} />)}
                 {Object.entries(points).map(([name, [x, y]]) => {
-                  const n = landmarks.findIndex((l) => l.name === name) + 1, r = size.w / 110;
+                  const n = numberOf(name), r = size.w / 110;
                   const bad = fit?.outliers.includes(name);
                   return (
                     <g key={name} className={`calib-pt ${name === active ? "active" : ""} ${bad ? "bad" : ""}`}>
@@ -84,10 +118,12 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
           <div className="calib-bar">
             <span className="mono small dim">Frame at {clock(frameMs, true)}</span>
             <button className="btn small ghost" onClick={() => setFrameMs(Math.round(playhead))}>Use the player&rsquo;s current frame</button>
-            <button className="btn small ghost" onClick={() => { setPoints({}); setDirty(true); setFit(null); setActive(landmarks[0]?.name ?? ""); }} disabled={!count}>Clear all</button>
+            <button className="btn small ghost" onClick={() => { setPoints({}); setAbsent(new Set()); setDirty(true); setFit(null); setActive(landmarks[0]?.name ?? ""); }} disabled={!count}>Clear all</button>
             <button className="btn small primary" onClick={() => void save()} disabled={busy || count < 4 || !dirty}>{busy ? "Fitting…" : "Save calibration"}</button>
           </div>
         )}
+        {videoUrl && <p className={`calib-status small ${dirty && count >= 4 ? "todo" : ""}`} role="status">{status}</p>}
+        {atEdge.length > 0 && <p className="calib-status small todo">{atEdge.map(label).join(" and ")} {atEdge.length > 1 ? "sit" : "sits"} on the very edge of the picture. If that corner is cut off, choose &ldquo;Not in the picture&rdquo; for it instead.</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
       </div>
 
@@ -103,26 +139,27 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
             <line x1={mx(-COURT.half)} x2={mx(COURT.half)} y1={my(COURT.net)} y2={my(COURT.net)} className="net" />
             {[COURT.net - COURT.kitchen, COURT.net + COURT.kitchen].map((y) => <line key={y} x1={mx(-COURT.half)} x2={mx(COURT.half)} y1={my(y)} y2={my(y)} />)}
             <line x1={mx(0)} x2={mx(0)} y1={my(0)} y2={my(COURT.net - COURT.kitchen)} /><line x1={mx(0)} x2={mx(0)} y1={my(COURT.net + COURT.kitchen)} y2={my(COURT.length)} />
-            {landmarks.map((l, i) => (
-              <g key={l.name} className={`${l.name === active ? "active" : ""} ${l.name in points ? "placed" : ""}`}>
-                <circle cx={mx(l.court_xy_m[0])} cy={my(l.court_xy_m[1])} r="7" /><text x={mx(l.court_xy_m[0])} y={my(l.court_xy_m[1]) + 3} textAnchor="middle">{i + 1}</text>
+            {landmarks.map((l) => (
+              <g key={l.name} className={`${l.name === active ? "active" : ""} ${l.name in points ? "placed" : absent.has(l.name) ? "absent" : ""}`}>
+                <circle cx={mx(l.court_xy_m[0])} cy={my(l.court_xy_m[1])} r="7" /><text x={mx(l.court_xy_m[0])} y={my(l.court_xy_m[1]) + 3} textAnchor="middle">{numberOf(l.name)}</text>
               </g>
             ))}
             <text x="60" y="218" textAnchor="middle" className="cap">camera side</text>
           </svg>
           <ol className="calib-list">
-            {landmarks.map((l, i) => (
+            {landmarks.map((l) => (
               <li key={l.name}>
                 <button className={l.name === active ? "active" : ""} onClick={() => setActive(l.name)} disabled={!canEdit}>
-                  <span className="mono">{i + 1}</span>{l.label}
-                  <em className="mono">{l.name in points ? (fit?.per_landmark[l.name] ? `${fit.per_landmark[l.name].m.toFixed(2)} m` : "placed") : "—"}</em>
+                  <span className="mono">{numberOf(l.name)}</span>{l.label}
+                  <em className="mono">{l.name in points ? (fit?.per_landmark[l.name] ? `${fit.per_landmark[l.name].m.toFixed(2)} m` : "placed") : absent.has(l.name) ? "not in picture" : "—"}</em>
                 </button>
-                {canEdit && l.name in points && <button className="x" aria-label={`Remove ${l.label}`} onClick={() => { const next = { ...points }; delete next[l.name]; setPoints(next); setDirty(true); }}>×</button>}
+                {canEdit && l.name in points && <button className="x" aria-label={`Remove ${l.label}`} onClick={() => drop(l.name)}>×</button>}
               </li>
             ))}
           </ol>
         </div>
-        <p className="dim small">Pick a landmark, then click it on the frame. Landmarks hidden by a player can be skipped. &ldquo;Near&rdquo; is the baseline closest to the camera.</p>
+        {canEdit && videoUrl && active && !absent.has(active) && <button className="btn small ghost calib-absent" onClick={notInPicture}>{label(active)}: not in the picture</button>}
+        <p className="dim small">Pick a landmark, then click it on the frame. {oneSide ? <>Only the half you filmed is needed. &ldquo;Near&rdquo; means that half, seen from its baseline looking at the net.</> : <>&ldquo;Near&rdquo; is the baseline closest to the camera.</>} Four points are enough if they are not all on one line.</p>
       </div>
     </div>
   );

@@ -5,7 +5,7 @@ import SessionGate from "@/components/Session";
 import "./dashboard.css";
 import "./app.css";
 
-export const metadata: Metadata = { title: "Dashboard · pickleballIQ" };
+export const metadata: Metadata = { title: "Dashboard · Stratas Pro" };
 
 export default function DashboardLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (

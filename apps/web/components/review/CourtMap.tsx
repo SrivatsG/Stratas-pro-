@@ -1,6 +1,8 @@
 // Top-down court in the shared court frame: metres, x across (-3.05..3.05), y from the near baseline (0) to the far one (13.41).
 // The near baseline is drawn at the bottom. Used for the live position view and for occupancy heat-maps.
 
+import { TEAM_RGB } from "@/components/charts";
+
 export const COURT = { half: 3.048, length: 13.4112, net: 6.7056, kitchen: 2.1336 };
 const X0 = -4.5, X1 = 4.5, Y0 = -3.0, Y1 = COURT.length + 3.0;
 const S = 30; // px per metre
@@ -11,8 +13,8 @@ const py = (y: number) => (Y1 - y) * S;
 export type Dot = { id: string; label: string; team: "us" | "them" | null; x: number; y: number };
 export type Heat = { grid: number[][]; cols: number; rows: number; cell_m: number };
 
-export default function CourtMap({ dots = [], trails = {}, heat, caption, label }: {
-  dots?: Dot[]; trails?: Record<string, [number, number][]>; heat?: Heat | null; caption?: string; label: string;
+export default function CourtMap({ dots = [], trails = {}, heat, heatTeam = "us", caption, label }: {
+  dots?: Dot[]; trails?: Record<string, [number, number][]>; heat?: Heat | null; heatTeam?: "us" | "them"; caption?: string; label: string;
 }) {
   const max = heat ? Math.max(...heat.grid.flat(), 1e-9) : 0;
   const near = COURT.net - COURT.kitchen, far = COURT.net + COURT.kitchen;
@@ -22,7 +24,7 @@ export default function CourtMap({ dots = [], trails = {}, heat, caption, label 
         <rect x="0" y="0" width={W} height={H} rx="10" className="cm-surround" />
         {heat && heat.grid.map((row, r) => row.map((v, c) => v > 0 && (
           <rect key={`${r}-${c}`} x={px(X0 + c * heat.cell_m)} y={py(Y0 + (r + 1) * heat.cell_m)} width={heat.cell_m * S} height={heat.cell_m * S}
-            fill={`rgba(212,255,58,${(0.06 + 0.86 * Math.pow(v / max, 0.6)).toFixed(3)})`}>
+            fill={`rgba(${TEAM_RGB[heatTeam]},${(0.06 + 0.86 * Math.pow(v / max, 0.6)).toFixed(3)})`}>
             <title>{`${(v * 100).toFixed(1)}% of tracked rally time`}</title>
           </rect>
         )))}

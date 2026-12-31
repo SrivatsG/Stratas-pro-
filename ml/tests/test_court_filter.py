@@ -101,11 +101,62 @@ def test_max_players_is_a_limit_per_moment_not_per_video():
     span = lambda a, b: [(f, box) for f in range(a, b)]
     tracks = {1: span(0, 50), 2: span(0, 40), 3: span(60, 100), 4: span(30, 70), 5: span(45, 55)}
     kept = pt.keep_longest(tracks, 2)
-    # longest first: 1 and 2 kept; 3 kept (nothing else after frame 50); 4 would make three tracks
-    # at frames 30-39 -> dropped; 5 overlaps only track 1 -> kept
-    assert set(kept) == {1, 2, 3, 5}
+    # longest first: 1 whole; then 2, 3 and 4 (40 frames each) as far as places allow. 4 meets 1 and 2 at
+    # frames 30-39 and loses those frames only; 5 meets 1 and 4 at 45-49 and keeps 50-54, shared with 4 alone
+    assert {t: (rows[0][0], rows[-1][0]) for t, rows in kept.items()} == {1: (0, 49), 2: (0, 39), 3: (60, 99), 4: (40, 69), 5: (50, 54)}
     frames = defaultdict(int)
     for rows in kept.values():
         for f, _ in rows:
             frames[f] += 1
     assert max(frames.values()) <= 2
+
+
+def test_one_crowded_frame_does_not_erase_a_player():
+    box = (0.0, 0.0, 40.0, 100.0)
+    tracks = {t: [(f, box) for f in range(0, 900)] for t in (1, 2, 3)}
+    tracks[4] = [(f, box) for f in range(0, 800)]
+    tracks[5] = [(f, box) for f in range(799, 1500)]          # one frame together with the other four
+    kept = pt.keep_longest(tracks, 4)
+    assert set(kept) == {1, 2, 3, 4, 5}
+    assert len(kept[4]) + len(kept[5]) >= 800 + 701 - 1
+
+
+def test_something_still_beside_the_court_gives_way_to_players():
+    half = court.COURT_WIDTH_M / 2
+    post = [(f, box_at(-half - 0.6, court.NET_Y_M)) for f in range(300)]
+    player = [(f, box_at(-1.0 + 2.0 * np.sin(f / 20), 11.0)) for f in range(200)]
+    tracks = {1: post, 2: player}
+    aside = pt.bystanders(tracks, H, 30.0)
+    assert aside == {1}
+    kept = pt.keep_longest(tracks, 1, aside)
+    assert len(kept[2]) == 200 and len(kept[1]) == 100         # the post only gets the frames without the player
+
+
+def test_a_track_that_jumps_to_someone_else_is_cut():
+    rows = [(f, (100.0 + f, 200.0, 140.0 + f, 300.0)) for f in range(60)]
+    rows += [(f, (400.0 + f, 200.0, 440.0 + f, 300.0)) for f in range(60, 120)]
+    out = pt.split_jumps({7: rows}, 30.0, 0.35)
+    assert sorted(len(r) for r in out.values()) == [60, 60]
+    running = {7: [(f, (100.0 + 9 * f, 200.0, 140.0 + 9 * f, 300.0)) for f in range(60)]}      # 2.7 body heights a second
+    assert pt.split_jumps(running, 30.0, 0.35) == running
+
+
+def test_fragments_in_different_clothing_are_not_stitched():
+    from pbml.components.player_identity import REGION_LEN
+
+    def look(k: int) -> np.ndarray:
+        v = np.full(2 * REGION_LEN, 0.002)
+        v[4 * k] = v[REGION_LEN + 4 * k + 1] = 1.0
+        return v
+    rows = [(f, (100.0 + f, 200.0, 140.0 + f, 300.0)) for f in range(300)]
+    parts = {1: rows[:150], 2: rows[155:]}
+    looks = {f: [(b, look(0 if f < 150 else 1))] for f, b in rows if f % 5 == 0}
+    assert len(pt.stitch_tracks(parts, 30.0, 2.0, 1.5, looks, 0.42)) == 2
+    assert len(pt.stitch_tracks(parts, 30.0, 2.0, 1.5)) == 1     # without clothing it cannot tell them apart
+
+
+def test_two_boxes_on_one_person_become_one():
+    a, b = (100.0, 100.0, 140.0, 220.0), (102.0, 104.0, 141.0, 218.0)
+    partner = (150.0, 100.0, 190.0, 220.0)
+    out = pt.drop_duplicates([[(b, 0.4), (a, 0.9), (partner, 0.8)]], 0.6)
+    assert out == [[(a, 0.9), (partner, 0.8)]]

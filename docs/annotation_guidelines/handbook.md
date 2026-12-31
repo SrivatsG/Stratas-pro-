@@ -28,6 +28,7 @@ Twelve landmarks, always in this order. "Near" is the baseline closest to the ca
 
 - Click the centre of the line intersection, at the outer edge of the court for corners.
 - Hidden by a player but its position is obvious from the lines: mark it and tick "occluded". Outside the frame: leave it out.
+- A corner outside the picture is marked "Not in the picture". Never click where it might be: one guessed corner bends the whole court.
 - In the dashboard: Setup tab, Court calibration. Four landmarks fit a calibration; six or more give a measured quality. Aim for "good" (mean error up to 15 cm).
 
 ## 3. Players

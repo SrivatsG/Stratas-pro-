@@ -174,7 +174,7 @@ def test_reprocessing_never_duplicates_and_keeps_human_work(coach, worker, video
     mid = match["id"]
     perception.result = perception_result(
         rallies=[{"start_ms": 500, "end_ms": 2500, "confidence": 0.9, "model_version": "fake-rally-1"},
-                 {"start_ms": 3000, "end_ms": 5500, "confidence": 0.5, "model_version": "fake-rally-1"}],
+                 {"start_ms": 3000, "end_ms": 5500, "confidence": 0.5, "model_version": "fake-rally-1", "tags": ["check: maybe two points"]}],
         events=[{"timestamp_ms": 600, "shot_class": "serve", "actor_track_id": "1", "confidence": 0.95, "model_version": "fake-shot-1"},
                 {"timestamp_ms": 1800, "shot_class": "return", "actor_track_id": "3", "confidence": 0.6, "model_version": "fake-shot-1"},
                 {"timestamp_ms": 3300, "shot_class": "unknown", "actor_track_id": None, "confidence": 0.3, "model_version": "fake-shot-1"}])
@@ -182,6 +182,7 @@ def test_reprocessing_never_duplicates_and_keeps_human_work(coach, worker, video
     worker.run_once()
     data = coach.get(f"/matches/{mid}/rallies").json()
     assert [len(r["events"]) for r in data["rallies"]] == [2, 1]
+    assert [r["tags"] for r in data["rallies"]] == [[], ["check: maybe two points"]]   # detector notes reach the dashboard
     assert data["rallies"][1]["needs_review"] and data["rallies"][0]["events"][1]["annotation_status"] == "needs_review"
     assert data["rallies"][0]["events"][0]["provenance"] == "model_candidate" and data["rallies"][0]["events"][0]["model_version"] == "fake-shot-1"
 
@@ -192,6 +193,11 @@ def test_reprocessing_never_duplicates_and_keeps_human_work(coach, worker, video
     assert coach.patch(f"/tracks/{track1['id']}", {"match_player_id": player}).status_code == 200
     shot = data["rallies"][0]["events"][1]
     assert coach.patch(f"/events/{shot['id']}", {"shot_class": "drive"}).status_code == 200
+    # verifying a rally by mistake can be undone: it goes back to being the model's candidate (a re-run may replace it)
+    second = data["rallies"][1]["id"]
+    assert coach.patch(f"/rallies/{second}", {"verified": True}).json()["rallies"][1]["provenance"] == "coach_verified"
+    undone = coach.patch(f"/rallies/{second}", {"verified": False}).json()["rallies"][1]
+    assert undone["provenance"] == "model_candidate" and undone["needs_review"]
 
     # run again: the model now says something different about the corrected shot
     perception.result["events"][1]["shot_class"] = "lob"
@@ -205,7 +211,9 @@ def test_reprocessing_never_duplicates_and_keeps_human_work(coach, worker, video
         assert events[1].provenance == "coach_corrected" and events[1].original["shot_class"] == "return"
     tracks = coach.get(f"/matches/{mid}/tracks").json()
     assert next(t for t in tracks if t["label"] == "1")["match_player_id"] == player     # identity carried over to the new tracks
-    hitter = coach.get(f"/matches/{mid}/rallies").json()["rallies"][0]["events"][0]["hitter_id"]
+    again = coach.get(f"/matches/{mid}/rallies").json()["rallies"]
+    assert [len(r["events"]) for r in again] == [2, 1]          # the corrected shot sits in the new rally, not outside any
+    hitter = again[0]["events"][0]["hitter_id"]
     assert hitter == player
     assert len(coach.get(f"/matches/{mid}/runs").json()) == 2
 
@@ -328,3 +336,34 @@ def test_other_users_cannot_complete_or_fetch_upload(coach, client, video):
     target = coach.post(f"/matches/{match['id']}/upload", {"filename": "clip.mp4", "size_bytes": video.stat().st_size}).json()
     assert other.post(f"/assets/{target['asset']['id']}/complete").status_code == 404
     assert other.get(f"/matches/{match['id']}/video").status_code == 404
+
+
+def test_serve_and_return_are_typed_from_the_order_of_shots(coach, worker, video, perception, app):
+    mid = coach.new_match()["id"]
+
+    def shot(t: int) -> dict:
+        return {"timestamp_ms": t, "shot_class": "unknown", "actor_track_id": None, "confidence": 0.4, "model_version": "fake-sound-1"}
+
+    perception.result = perception_result(
+        rallies=[{"start_ms": 500, "end_ms": 6000, "confidence": 0.4, "model_version": "fake-rally-1"},    # return 1.2 s after the serve
+                 {"start_ms": 7000, "end_ms": 11500, "confidence": 0.4, "model_version": "fake-rally-1"},  # return too quiet: next sound 3.4 s on
+                 {"start_ms": 12000, "end_ms": 15000, "confidence": 0.4, "model_version": "fake-rally-1"}, # 0.4 s apart: one is a bounce
+                 {"start_ms": 16000, "end_ms": 19000, "confidence": 0.4, "model_version": "fake-rally-1",
+                  "tags": ["cut off: started before the video"]}],
+        events=[shot(t) for t in (1000, 2200, 3000, 7500, 10900, 12500, 12900, 14000, 16500, 17800)])
+    coach.upload(mid, video)
+    worker.run_once()
+
+    def classes() -> dict[int, str]:
+        with app.state.session_factory() as db:
+            return {e.timestamp_ms: e.shot_class for e in db.execute(select(Event).where(Event.match_id == mid, Event.deleted.is_(False))).scalars()}
+
+    assert classes() == {1000: "serve", 2200: "return", 3000: "unknown", 7500: "serve", 10900: "unknown",
+                         12500: "unknown", 12900: "unknown", 14000: "unknown", 16500: "unknown", 17800: "unknown"}
+    first = coach.get(f"/matches/{mid}/rallies").json()["rallies"][0]
+    assert first["events"][0]["annotation_status"] == "needs_review" and first["events"][0]["hitter_id"] is None
+
+    # the first sound turns out to be a tap before the point: moving the start re-types the shots, the old guess goes back to unknown
+    assert coach.patch(f"/rallies/{first['id']}", {"start_ms": 1500}).status_code == 200
+    after = classes()
+    assert (after[1000], after[2200], after[3000]) == ("unknown", "serve", "return")

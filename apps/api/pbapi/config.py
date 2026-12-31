@@ -30,6 +30,7 @@ class Settings:
     database_url: str = ""
     storage_backend: str = "local"                    # local | s3
     storage_dir: Path = VAR_DIR / "storage"
+    library_dir: Path | None = None                   # folder of existing videos, read in place and never changed (local storage)
     s3_bucket: str = ""
     s3_endpoint: str = ""                             # e.g. http://minio:9000; empty for AWS
     s3_public_endpoint: str = ""                      # endpoint the browser can reach, when it differs
@@ -52,6 +53,9 @@ class Settings:
     login_address_failures: int = 30                  # failed sign-ins per client address within login_window_s
     login_window_s: int = 15 * 60
     signups_per_hour: int = 20                        # new accounts per client address per hour
+    web_url: str = ""                                 # the dashboard's address, where Google sign-in returns to
+    google_client_id: str = ""                        # both empty = no Google sign-in
+    google_client_secret: str = field(default="", repr=False)
     extra: dict = field(default_factory=dict)
 
     @property
@@ -73,8 +77,18 @@ def _dev_secret() -> str:
     return key
 
 
+def _env_file(path: Path) -> dict[str, str]:
+    """NAME=value lines of a local .env file. Empty values count as not set."""
+    if not path.is_file():
+        return {}
+    pairs = (line.split("=", 1) for line in path.read_text(encoding="utf-8-sig").splitlines()
+             if "=" in line and not line.lstrip().startswith("#"))
+    return {k.strip(): v.strip().strip("\"'") for k, v in pairs if v.strip().strip("\"'")}
+
+
 def load_settings(env: dict[str, str] | None = None) -> Settings:
-    e = os.environ if env is None else env
+    # the real environment wins over apps/api/.env
+    e = {**_env_file(API_ROOT / ".env"), **os.environ} if env is None else env
     mode = e.get("PB_ENV", "dev")
     secret = e.get("PB_SECRET_KEY", "")
     if not secret:
@@ -95,6 +109,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         database_url=database_url,
         storage_backend=e.get("PB_STORAGE", "local"),
         storage_dir=Path(e.get("PB_STORAGE_DIR", str(defaults.storage_dir))),
+        library_dir=Path(e["PB_LIBRARY_DIR"]) if e.get("PB_LIBRARY_DIR") else None,
         s3_bucket=e.get("PB_S3_BUCKET", ""),
         s3_endpoint=e.get("PB_S3_ENDPOINT", ""),
         s3_public_endpoint=e.get("PB_S3_PUBLIC_ENDPOINT", ""),
@@ -117,4 +132,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         login_address_failures=int(e.get("PB_LOGIN_ADDRESS_FAILURES", defaults.login_address_failures)),
         login_window_s=int(e.get("PB_LOGIN_WINDOW_S", defaults.login_window_s)),
         signups_per_hour=int(e.get("PB_SIGNUPS_PER_HOUR", defaults.signups_per_hour)),
+        web_url=(e.get("PB_WEB_URL", "") or (origins or defaults.cors_origins)[0]).rstrip("/"),
+        google_client_id=e.get("PB_GOOGLE_CLIENT_ID", "").strip(),
+        google_client_secret=e.get("PB_GOOGLE_CLIENT_SECRET", "").strip(),
     )

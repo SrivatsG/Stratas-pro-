@@ -18,11 +18,16 @@ from .config import Settings
 from .security import signed_query
 
 CHUNK = 1024 * 1024
+LIBRARY = "library/"       # keys of videos read in place from settings.library_dir
 
 
 def source_key(workspace_id: str, match_id: str, asset_id: str, filename: str) -> str:
     suffix = Path(filename).suffix.lower()[:10]
     return f"workspaces/{workspace_id}/matches/{match_id}/source/{asset_id}{suffix}"
+
+
+def library_key(filename: str) -> str:
+    return LIBRARY + filename
 
 
 def artifact_key(workspace_id: str, match_id: str, run_id: str, name: str) -> str:
@@ -58,10 +63,21 @@ class LocalStorage:
         self.settings = settings
 
     def path(self, key: str) -> Path:
-        path = (self.root / key).resolve()
-        if self.root.resolve() not in path.parents:
+        root = self.root
+        if key.startswith(LIBRARY):
+            if self.settings.library_dir is None:
+                raise ValueError("PB_LIBRARY_DIR is not set, so videos kept in that folder cannot be read")
+            root, key = Path(self.settings.library_dir), key[len(LIBRARY):]
+        path = (root / key).resolve()
+        if root.resolve() not in path.parents:
             raise ValueError("storage key escapes the storage folder")
         return path
+
+    def writable(self, key: str) -> Path:
+        """Library videos belong to the person who keeps them there: the app reads them and nothing else."""
+        if key.startswith(LIBRARY):
+            raise ValueError("videos in the library folder are read-only")
+        return self.path(key)
 
     def upload_target(self, key: str, asset_id: str, content_type: str | None) -> dict:
         query = signed_query(self.settings.secret_key, "upload", asset_id, self.settings.url_ttl_seconds)
@@ -80,7 +96,7 @@ class LocalStorage:
 
     def write_stream(self, key: str, chunks: Iterator[bytes], limit: int) -> int:
         """Write an upload to a temporary file and move it into place only when complete."""
-        path = self.path(key)
+        path = self.writable(key)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".part")
         total = 0
@@ -97,12 +113,12 @@ class LocalStorage:
         return total
 
     def put_file(self, key: str, path: Path) -> None:
-        target = self.path(key)
+        target = self.writable(key)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
 
     def put_bytes(self, key: str, data: bytes) -> None:
-        target = self.path(key)
+        target = self.writable(key)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
@@ -114,14 +130,14 @@ class LocalStorage:
             return f.read(n)
 
     def delete_key(self, key: str) -> None:
-        self.path(key).unlink(missing_ok=True)
+        self.writable(key).unlink(missing_ok=True)
 
     @contextmanager
     def local_copy(self, key: str, work_dir: Path):
         yield self.path(key)   # already on disk; read in place
 
     def delete_prefix(self, prefix: str) -> int:
-        folder = self.path(prefix.rstrip("/"))
+        folder = self.writable(prefix)
         if not folder.exists():
             return 0
         count = sum(1 for p in folder.rglob("*") if p.is_file())

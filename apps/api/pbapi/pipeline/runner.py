@@ -24,7 +24,7 @@ from .. import PIPELINE_VERSION, __version__, calibration as calib, jobs, naming
 from ..analytics import glossary, service as analytics
 from ..config import Settings
 from ..db import utcnow
-from ..deps import audit
+from ..deps import attach_events, audit
 from ..models import Asset, BallTrack, Calibration, Correction, Event, Job, Match, ProcessingRun, Rally, Track
 from ..storage import Storage, artifact_key, sha256_file
 from . import video
@@ -207,7 +207,7 @@ def _store_perception(db: Session, ctx: WorkerContext, match: Match, run: Proces
                 continue   # a coach already owns this stretch of the match
             conf = float(r.get("confidence", 0.5))
             db.add(Rally(match_id=match.id, run_id=run.id, start_ms=int(r["start_ms"]), end_ms=int(r["end_ms"]), confidence=conf,
-                         provenance="model_candidate", model_version=r.get("model_version"),
+                         provenance="model_candidate", model_version=r.get("model_version"), tags=list(r.get("tags") or []),
                          annotation_status="needs_review" if conf < REVIEW_BELOW else "unreviewed",
                          original={"start_ms": int(r["start_ms"]), "end_ms": int(r["end_ms"])}))
         db.flush()
@@ -236,6 +236,10 @@ def _store_perception(db: Session, ctx: WorkerContext, match: Match, run: Proces
                          annotation_status="needs_review" if conf < REVIEW_BELOW or cls == "unknown" or actor is None else "unreviewed",
                          original={"shot_class": cls, "timestamp_ms": t, "actor_track_label": e.get("actor_track_id")},
                          clip_start_ms=max(0, t - 1500), clip_end_ms=t + 1500))
+    if result["stages"]["rallies"]["status"] == "done" or result["stages"]["shots"]["status"] == "done":
+        attach_events(db, match.id)   # shots a person kept still belong to whichever rally now covers them
+        db.flush()
+        naming.refresh_rally_inferences(db, match)   # serve and return by order; hitters follow once players are named
 
     # --- names: when the coach had named every player, name the new tracks (and serves / returns) again ---
     if result["stages"]["players"]["status"] == "done":
@@ -256,13 +260,13 @@ def _store_perception(db: Session, ctx: WorkerContext, match: Match, run: Proces
                      filename=name, size_bytes=path.stat().st_size, status="validated"))
 
 
-def _summary(stages: dict, quality_warnings: list[str], calibrated: bool) -> tuple[str, str]:
+def _summary(stages: dict, quality_warnings: list[str], calibrated: bool, camera_moves: bool = False) -> tuple[str, str]:
     """Final run status and the sentence the dashboard shows next to it."""
     finished = [s for s in PERCEPTION_STAGES if stages.get(s, {}).get("status") == "done"]
     # "proposed": an untrained stand-in found candidates (e.g. rallies from paddle sounds) that a person must check
     proposed = [s for s in finished if stages[s].get("proposed")]
     done = [s for s in finished if s not in proposed]
-    missing = [s for s in PERCEPTION_STAGES if s not in finished and not (s == "calibration" and calibrated)]
+    missing = [s for s in PERCEPTION_STAGES if s not in finished and not (s == "calibration" and (calibrated or camera_moves))]
     if not missing and not proposed and not quality_warnings:
         return "completed", "All stages completed."
     parts = []
@@ -276,6 +280,7 @@ def _summary(stages: dict, quality_warnings: list[str], calibrated: bool) -> tup
             {"rallies": "rallies", "shots": "shot times"}.get(s, names[s]) for s in proposed) + ".")
     if missing:
         hint = ("Name each player once in Setup; the other tracks, serves and returns follow." if proposed else
+                "Tag rallies and shots by hand in the review workspace." if camera_moves else
                 "Calibrate the court and tag rallies and shots by hand in the review workspace.")
         parts.append("Not done automatically: " + ", ".join(names[s] for s in missing) + ". " + hint)
     if quality_warnings:
@@ -324,7 +329,7 @@ def process(ctx: WorkerContext, db: Session, job: Job) -> None:
             asset.frame_count, asset.duration_ms, asset.codec = info["frame_count"], info["duration_ms"], info["codec"]
             asset.status, asset.warnings = "validated", info["warnings"]
             run.input_sha256 = asset.sha256
-            run.manifest = {**run.manifest, "input": {"asset_id": asset.id, "sha256": asset.sha256, "filename": asset.filename,
+            run.manifest = {**run.manifest, "input": {"clip_ms": list(match.clip) if match.clip else None, "asset_id": asset.id, "sha256": asset.sha256, "filename": asset.filename,
                                                       "size_bytes": asset.size_bytes, **{k: info[k] for k in
                                                                                          ("width", "height", "fps", "frame_count", "duration_ms", "codec")}}}
             _record(run, "ingest", "done", f"{info['width']}x{info['height']} at {info['fps']:g} fps, {info['duration_ms'] / 1000:.0f} s",
@@ -334,11 +339,17 @@ def process(ctx: WorkerContext, db: Session, job: Job) -> None:
             # 2. footage quality
             progress("quality", 0.0, force=True)
             t0 = time.monotonic()
-            quality = video.assess_quality(video_path, lambda f: progress("quality", f))
+            if match.clip and match.clip[0] >= info["duration_ms"]:
+                raise PermanentFailure("This part starts after the end of its video.")
+            part = {"window": match.clip} if match.clip else {}
+            quality = video.assess_quality(video_path, lambda f: progress("quality", f), **part)
+            match.camera_moved = quality["camera"]["moved"] if quality.get("camera") else None
+            if match.camera_moved and match.camera_still:      # a person looked and says it did not
+                quality["warnings"] = [w for w in quality["warnings"] if w != video.CAMERA_MOVES]
             manual = analytics.active_calibration(db, match.id)
             if manual is not None and manual.homography:
                 quality["court"] = video.court_in_frame(manual.homography, info["width"], info["height"])
-                if not quality["court"]["full_court_visible"]:
+                if not quality["court"]["full_court_visible"] and match.view == "full" and not match.camera_unsteady:
                     quality["warnings"].append("Part of the court is outside the frame; positions near the missing corner are unreliable.")
             _record(run, "quality", "done", f"{quality['samples']} frames sampled", time.monotonic() - t0, quality["warnings"],
                     **{k: v for k, v in quality.items() if k not in {"warnings", "samples"}})
@@ -346,11 +357,17 @@ def process(ctx: WorkerContext, db: Session, job: Job) -> None:
 
             # 3. perception (court model, players, ball, rallies, shots)
             progress("calibration", 0.0, force=True)
-            calibration_before = analytics.active_calibration(db, match.id)
-            homography = calibration_before.homography if calibration_before is not None and calibration_before.quality != "poor" else None
+            homography = analytics.trusted_homography(db, match)      # None when the camera moves: it would drop real players as "off court"
             result = ctx.perception(video_path, models_file=ctx.settings.models_file, homography=homography, out_dir=work_dir / "out",
-                                    device=ctx.settings.device, progress=progress)
-            _store_perception(db, ctx, match, run, result, info["duration_ms"])
+                                    device=ctx.settings.device, progress=progress, max_players=max(1, len(match.players_in_view)), **part)
+            if match.camera_unsteady:
+                stages = result["stages"]
+                stages["calibration"].update(status="skipped", detail="not used: the camera moves, so a court marked on one frame does not fit the others")
+                if stages["players"].get("warnings"):
+                    stages["players"]["warnings"] = ["The camera moves, so people beside the court could not be told apart by position. "
+                                                     "Leave their tracks unnamed."]
+            clip_start, clip_end = match.clip or (0, None)
+            _store_perception(db, ctx, match, run, result, min(clip_end or info["duration_ms"], info["duration_ms"]) - clip_start)
             versions = {}
             for name in PERCEPTION_STAGES:
                 stage = result["stages"][name]
@@ -369,8 +386,8 @@ def process(ctx: WorkerContext, db: Session, job: Job) -> None:
             _record(run, "analytics", "done", f"{snapshot.values['sample']['rallies']} rallies, {snapshot.values['sample']['shots']} shots",
                     time.monotonic() - t0, metric_version=snapshot.metric_version)
 
-        calibrated = analytics.active_calibration(db, match.id) is not None
-        status, detail = _summary(run.manifest["stages"], quality["warnings"] + info["warnings"], calibrated)
+        calibrated = analytics.active_calibration(db, match.id) is not None and not match.camera_unsteady
+        status, detail = _summary(run.manifest["stages"], quality["warnings"] + info["warnings"], calibrated, match.camera_unsteady)
         run.status, run.stage, run.progress, run.finished_at = status, None, 1.0, utcnow()
         run.compute_seconds = round(time.monotonic() - started, 2)
         match.status, match.status_detail = status, detail

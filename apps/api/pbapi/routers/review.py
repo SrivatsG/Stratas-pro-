@@ -12,10 +12,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session, undefer
 
-from .. import calibration as calib, naming, schemas, serializers
+from .. import calibration as calib, naming, schemas, serializers, serving
 from ..analytics import service as analytics
 from ..db import utcnow
-from ..deps import audit, current_user, get_db, match_for, membership
+from ..deps import attach_events, audit, current_user, get_db, match_for, membership
 from ..models import BallTrack, Calibration, Correction, Event, Match, MatchPlayer, Rally, Track, User
 
 router = APIRouter(tags=["review"])
@@ -48,16 +48,6 @@ def _rally_list(db: Session, match: Match) -> list[dict]:
     for e in db.execute(select(Event).where(Event.match_id == match.id, Event.deleted.is_(False)).order_by(Event.timestamp_ms, Event.id)).scalars():
         by_rally.setdefault(e.rally_id, []).append(serializers.event(e, e.actor_player_id or hitters.get(e.actor_track_id or "")))
     return [serializers.rally(r, i, by_rally.get(r.id, [])) for i, r in enumerate(rallies, start=1)]
-
-
-def _attach_events(db: Session, match_id: str) -> None:
-    """Point every shot at the rally that contains its timestamp (after boundaries changed)."""
-    db.flush()
-    rallies = list(db.execute(select(Rally).where(Rally.match_id == match_id, Rally.deleted.is_(False)).order_by(Rally.start_ms)).scalars())
-    for e in db.execute(select(Event).where(Event.match_id == match_id, Event.deleted.is_(False))).scalars():
-        owner = next((r.id for r in rallies if r.start_ms <= e.timestamp_ms <= r.end_ms), None)
-        if e.rally_id != owner:
-            e.rally_id = owner
 
 
 # ---------- calibration ----------
@@ -106,7 +96,7 @@ def positions(match_id: str, from_ms: int = Query(0, ge=0), to_ms: int | None = 
     """Boxes (image pixels) and, when calibrated, court positions for a time window. Feeds the video overlay and the court view."""
     match = match_for(db, user, match_id)
     cal = analytics.active_calibration(db, match.id)
-    usable = cal is not None and cal.homography and cal.quality in analytics.USABLE_CALIBRATION
+    homography = analytics.trusted_homography(db, match)
     out = []
     budget = MAX_POINTS
     for t in db.execute(select(Track).where(Track.match_id == match.id).options(undefer(Track.points)).order_by(Track.label)).scalars():
@@ -116,12 +106,12 @@ def positions(match_id: str, from_ms: int = Query(0, ge=0), to_ms: int | None = 
             pts = pts[::step]
         budget = max(0, budget - len(pts))
         court_xy = None
-        if usable and pts:
-            court_xy = [[round(float(x), 2), round(float(y), 2)] for _, x, y in analytics.track_court_points(pts, cal.homography)]
+        if homography is not None and pts:
+            court_xy = [[round(float(x), 2), round(float(y), 2)] for _, x, y in analytics.track_court_points(pts, homography)]
         out.append({"track_id": t.id, "label": t.label, "match_player_id": t.match_player_id, "points": pts, "court": court_xy})
     ball = db.execute(select(BallTrack).where(BallTrack.match_id == match.id).options(undefer(BallTrack.points))).scalars().first()
     ball_pts = [p for p in ball.points if p[0] >= from_ms and (to_ms is None or p[0] <= to_ms)][:MAX_POINTS] if ball else []
-    return {"tracks": out, "ball": ball_pts, "calibrated": bool(usable), "image": {"width": cal.image_width, "height": cal.image_height} if cal else None}
+    return {"tracks": out, "ball": ball_pts, "calibrated": homography is not None, "image": {"width": cal.image_width, "height": cal.image_height} if cal else None}
 
 
 @router.patch("/tracks/{track_id}")
@@ -149,6 +139,8 @@ def assign_track(track_id: str, body: schemas.TrackUpdate, user: User = Depends(
         track.match_player_id = body.match_player_id
         track.assigned_by = "person" if body.match_player_id else None
         track.assign_confidence, track.assign_reason = None, None
+        if body.match_player_id:
+            mp.in_view = True          # named on a track, so the camera does see them
         if body.match_player_id:
             naming.clear_auto_clashes(db, track, body.match_player_id)
         audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="track.assigned", object_type="track", object_id=track.id,
@@ -214,7 +206,8 @@ def create_rally(match_id: str, body: schemas.RallyCreate, user: User = Depends(
                   tags=body.tags, confidence=1.0, provenance="human_label", annotation_status="verified")
     db.add(rally)
     db.flush()
-    _attach_events(db, match.id)
+    attach_events(db, match.id)
+    naming.refresh_rally_inferences(db, match)
     audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="rally.created", object_type="rally", object_id=rally.id, match_id=match.id)
     analytics.recompute(db, match)
     db.commit()
@@ -256,6 +249,8 @@ def update_rally(rally_id: str, body: schemas.RallyUpdate, user: User = Depends(
         changes["tags"] = (rally.tags, body.tags)
 
     recorded = {"start_ms", "end_ms", "winner", "ended_by"}   # corrections to what was inferred or labelled
+    if "winner" in changes and "tags" not in changes:
+        rally.tags = [t for t in rally.tags or [] if t not in serving.WINNER_TAGS]   # a person decided: nothing left to check
     for field, (before, after) in changes.items():
         setattr(rally, field, after)
         if field in recorded:
@@ -267,11 +262,19 @@ def update_rally(rally_id: str, body: schemas.RallyUpdate, user: User = Depends(
             rally.provenance = "coach_verified"
         rally.annotation_status = "verified"
     if body.verified is False:
-        rally.annotation_status = "unreviewed"
+        if rally.provenance == "coach_verified" and not changes.keys() & recorded:
+            # only verified, never changed: back to the model's untouched candidate, so a re-run may replace it
+            rally.provenance = "model_candidate"
+            rally.annotation_status = "needs_review"
+        else:
+            rally.annotation_status = "unreviewed"
     if body.bookmarked is not None:
         rally.bookmarked = body.bookmarked
     if "start_ms" in changes or "end_ms" in changes:
-        _attach_events(db, match.id)
+        attach_events(db, match.id)
+        naming.refresh_rally_inferences(db, match)
+    elif match.format == "singles" and changes.keys() & {"winner", "game"}:
+        naming.refresh_rally_inferences(db, match)      # the winner serves next
     if changes or body.verified is not None:
         rally.updated_at = utcnow()
         audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="rally.updated", object_type="rally", object_id=rally.id,
@@ -287,7 +290,8 @@ def delete_rally(rally_id: str, user: User = Depends(current_user), db: Session 
     rally, match = _rally(db, user, rally_id)
     rally.deleted = True
     _correct(db, match, user, "rally", rally.id, "deleted", False, True, None)
-    _attach_events(db, match.id)
+    attach_events(db, match.id)
+    naming.refresh_rally_inferences(db, match)
     audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="rally.deleted", object_type="rally", object_id=rally.id, match_id=match.id)
     analytics.recompute(db, match)
     db.commit()
@@ -315,6 +319,8 @@ def create_event(match_id: str, body: schemas.EventCreate, user: User = Depends(
                   clip_start_ms=max(0, body.timestamp_ms - 1500), clip_end_ms=body.timestamp_ms + 1500)
     db.add(event)
     db.flush()
+    if match.format == "singles":
+        naming.refresh_rally_inferences(db, match)
     audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="event.created", object_type="shot_event", object_id=event.id,
           match_id=match.id)
     analytics.recompute(db, match)
@@ -363,7 +369,10 @@ def update_event(event_id: str, body: schemas.EventUpdate, user: User = Depends(
         event.annotation_status = "unreviewed"
     if "timestamp_ms" in changes:
         event.clip_start_ms, event.clip_end_ms = max(0, event.timestamp_ms - 1500), event.timestamp_ms + 1500
-        _attach_events(db, match.id)
+        attach_events(db, match.id)
+        naming.refresh_rally_inferences(db, match)
+    elif match.format == "singles" and (changes or body.verified):
+        naming.refresh_rally_inferences(db, match)      # one hitter gives the others: the players hit in turn
     if changes or body.verified is not None or body.cannot_determine:
         event.updated_at = utcnow()
         audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="event.updated", object_type="shot_event", object_id=event.id,
@@ -378,6 +387,8 @@ def delete_event(event_id: str, user: User = Depends(current_user), db: Session 
     event, match = _event(db, user, event_id)
     event.deleted = True
     _correct(db, match, user, "shot_event", event.id, "deleted", False, True, None)
+    if match.format == "singles":
+        naming.refresh_rally_inferences(db, match)
     audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="event.deleted", object_type="shot_event", object_id=event.id,
           match_id=match.id)
     analytics.recompute(db, match)

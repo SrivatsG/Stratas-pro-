@@ -58,16 +58,18 @@ docker compose -f infra/docker/docker-compose.yml --env-file infra/docker/.env u
 - For real cloud storage, set `PB_STORAGE=s3`, `PB_S3_BUCKET`, `PB_S3_REGION` and leave `PB_S3_ENDPOINT` empty; credentials come from the standard AWS variables or the instance role. Turn on bucket encryption and block public access. The bucket needs a CORS rule allowing `PUT` and `GET` from the dashboard's origin.
 - Put the API and dashboard behind HTTPS (a reverse proxy or the cloud load balancer). Set `PB_PUBLIC_URL`, `PB_CORS_ORIGINS` and the web build argument `NEXT_PUBLIC_API_URL` to the public addresses. With an `https://` `PB_PUBLIC_URL` the session cookie is marked Secure and the API sends HSTS.
 - **Serve the dashboard and the API from the same site**, for example `app.example.com` and `api.example.com`. The session is an HttpOnly, `SameSite=Strict` cookie; on two unrelated domains the browser treats it as third-party and drops it, and nobody can sign in.
+- Local storage only: `PB_LIBRARY_DIR` names a folder of videos already on the computer. An asset whose `storage_key` starts with `library/` is read from there in place. The app never copies, changes or deletes those files, so deleting a match leaves the video where it is: remove it from the folder by hand when it has to go.
 - With S3 storage, set the web build argument `NEXT_PUBLIC_MEDIA_ORIGINS` to the bucket's public endpoint (compose passes `PB_S3_PUBLIC_ENDPOINT`). The dashboard's Content-Security-Policy only lets the browser upload to and play video from the API and these origins.
 - Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` on the API container to the proxy's address so uvicorn uses the real client address. Otherwise the per-address sign-in limit counts every user as one client.
 - Sign-in limits (`PB_LOGIN_ACCOUNT_FAILURES`, `PB_LOGIN_ADDRESS_FAILURES`, `PB_LOGIN_WINDOW_S`, `PB_SIGNUPS_PER_HOUR`) are counted inside the API process: correct for the single API container here, but they multiply with more API processes and reset on restart. Move them to the database or Redis before scaling the API out.
-- Once the pilot users have accounts, set `PB_ALLOW_SIGNUP=0`.
+- Once the pilot users have accounts, set `PB_ALLOW_SIGNUP=0`. This also stops Google sign-in from creating accounts; people who already have one can still use it.
+- Google sign-in needs its own keys and the public address registered with Google: [google-sign-in.md](google-sign-in.md).
 
 Status of this path: the compose file and images were written and their YAML validated, but they have not been run on the development laptop (no Docker there). Expect to fix small things on the first `up`. CI applies the migrations to PostgreSQL on every push.
 
 ## 3. Configuration
 
-All settings are environment variables, listed with comments in [apps/api/.env.example](../../apps/api/.env.example). In `PB_ENV=prod` the API refuses to start without `PB_SECRET_KEY` and `PB_DATABASE_URL`.
+All settings are environment variables, listed with comments in [apps/api/.env.example](../../apps/api/.env.example). On a laptop they can also go in `apps/api/.env`, which the API reads at start-up; real environment variables win over it. In `PB_ENV=prod` the API refuses to start without `PB_SECRET_KEY` and `PB_DATABASE_URL`.
 
 ## 4. Models used for processing
 

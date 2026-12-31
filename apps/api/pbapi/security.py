@@ -1,10 +1,11 @@
-"""Password hashing, session tokens and signed links. Standard library only."""
+"""Password hashing, session tokens, signed links and signed cookie values. Standard library only."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
+import json
 import secrets
 import time
 
@@ -61,3 +62,19 @@ def check_signature(secret: str, purpose: str, subject: str, expires: int, sig: 
     if expires < int(time.time()):
         return False
     return hmac.compare_digest(sign(secret, purpose, subject, expires), sig)
+
+
+def seal(secret: str, purpose: str, data: dict, ttl_seconds: int) -> str:
+    """A short-lived value the browser holds for us: readable, but not changeable, and only valid for `purpose`."""
+    body, expires = _b64(json.dumps(data).encode()), int(time.time()) + ttl_seconds
+    return f"{body}.{expires}.{sign(secret, purpose, body, expires)}"
+
+
+def unseal(secret: str, purpose: str, value: str | None) -> dict | None:
+    try:
+        body, expires, sig = (value or "").split(".")
+        if not check_signature(secret, purpose, body, int(expires), sig):
+            return None
+        return json.loads(_unb64(body))
+    except (ValueError, TypeError):
+        return None

@@ -8,6 +8,13 @@ export function clock(ms: number, tenths = false): string {
   return tenths ? `${m}:${s.toFixed(1).padStart(4, "0")}` : `${m}:${String(Math.floor(s)).padStart(2, "0")}`;
 }
 
+/** Rally tags from the sound detector are sentences; the rally table shows a short form (full text on hover). */
+export function shortTag(tag: string): string {
+  if (tag.startsWith("check: maybe two points")) return "2 points?";
+  if (tag.startsWith("cut off")) return "cut off";
+  return tag.length > 14 ? `${tag.slice(0, 13)}…` : tag;
+}
+
 export function shortDate(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);

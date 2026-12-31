@@ -38,7 +38,7 @@ Passwords are stored only as salted scrypt hashes. Session tokens are stored onl
 ## 5. Retention and deletion
 
 - Default: kept until the workspace owner deletes it. An owner can set automatic deletion after N days.
-- Deleting a match removes the video and everything derived from it; only an audit entry remains. Steps and verification: [runbooks/data-deletion.md](../runbooks/data-deletion.md).
+- Deleting a match removes the video and everything derived from it; only an audit entry remains. One exception: a video read in place from the owner's own folder (`PB_LIBRARY_DIR`) stays in that folder, and the delete screen says so. Steps and verification: [runbooks/data-deletion.md](../runbooks/data-deletion.md).
 - Backups can hold deleted data for up to 14 days.
 - *Open decision: the default retention period for the pilot, and for intermediate files.*
 
@@ -48,6 +48,7 @@ Passwords are stored only as salted scrypt hashes. Session tokens are stored onl
 - Secrets come from the environment, never from source code. In production the API will not start without its signing key and database address.
 - Uploads go straight from the browser to storage through a short-lived signed link; the original is written once and cannot be replaced.
 - Sessions live in an HttpOnly, SameSite=Strict cookie that page scripts cannot read; requests that change data must come from the dashboard's own origin.
+- Google sign-in runs on the server: no Google script on our pages, and only the account id, verified email and name are read. The id is stored; no Google token is. An existing password account is connected only after its password is entered once.
 - Sign-in pauses after repeated failures, per account and per client address; sign-ups are limited per address.
 - The dashboard sends a Content-Security-Policy with a per-request nonce, so only its own scripts run; it cannot be framed by other sites.
 - An upload must start like a video container (MP4/MOV, MKV/WebM, AVI) and fit the size and resolution limits before any decoder opens it. App containers run without Linux capabilities or privilege escalation; the worker has memory and CPU ceilings.

@@ -93,6 +93,48 @@ def test_a_track_that_switches_people_is_flagged():
     assert identity._other_look_share(m, "C", protos) >= identity.MIXED_SHARE
 
 
+def _timed(ks: list[int], t0: int = 0, step: int = 1000) -> dict:
+    """A clothing description with one sample a second, dressed as player ks[i] at second i."""
+    rng = np.random.default_rng(5)
+    per = [look(k, 0.01, rng) for k in ks]
+    return {"version": "t", "vector": list(np.mean(per, axis=0)), "samples": len(per), "per_sample": per,
+            "times": [t0 + i * step + step // 2 for i in range(len(ks))]}
+
+
+def test_a_track_is_cut_where_it_becomes_someone_else():
+    mixed = track("m", 0, 0, 20000, 100, _timed([0] * 12 + [1] * 8))
+    glimpse = track("g", 0, 0, 20000, 700, _timed([0] * 9 + [1] + [0] * 10))      # one odd second is not a change of person
+    looks = {pid: np.asarray(look(k)) for k, pid in enumerate("ABCD")}
+    m, g = identity.prepare([mixed, glimpse], None)
+    changes = identity.person_changes(m, looks)
+    assert [who for _, who in changes] == ["A", "B"] and 10500 <= changes[1][0] <= 13500
+    assert identity.person_changes(g, looks) == []
+    pieces = identity.cut(mixed["points"], mixed["appearance"], [changes[1][0]])
+    assert sum(len(p) for p, _ in pieces) == len(mixed["points"]) and [len(a["times"]) for _, a in pieces] == [12, 8]
+
+
+def test_clothing_decides_even_when_players_change_ends():
+    h = court.fit_homography(court.COURT_POINTS[:4], np.array([[300, 1000], [1600, 1000], [750, 400], [1150, 400]], float))[0]
+
+    def at(tid: str, k: int, t0: int, y: float, x: float) -> dict:
+        u, v = court.project(h, np.array([[x, y]]))[0]
+        return {"id": tid, "label": tid, "appearance": appearance(k), "points": [[t, u - 20, v - 90, u + 20, v, 0.9] for t in range(t0, t0 + 9000, 100)]}
+    near, far = 1.0, 12.5
+    first = [at("A0", 0, 0, near, -1.5), at("B0", 1, 0, near, 1.5), at("C0", 2, 0, far, -1.5), at("D0", 3, 0, far, 1.5)]
+    after = [at("A1", 0, 20000, far, 1.5), at("B1", 1, 20000, far, -1.5), at("C1", 2, 20000, near, 1.5), at("D1", 3, 20000, near, -1.5)]
+    dec = identity.assign(identity.prepare(first + after, h.tolist()), PLAYERS, {"A0": "A", "B0": "B", "C0": "C", "D0": "D"})
+    assert {t: d.player_id for t, d in dec.items()} == {"A1": "A", "B1": "B", "C1": "C", "D1": "D"}
+
+
+def test_a_short_clash_costs_a_track_only_the_seconds_it_shares():
+    long, other = track("A1", 0, 0, 60000, 100, appearance(0)), track("A2", 0, 57000, 100000, 700, appearance(0, rng=np.random.default_rng(9)))
+    seeds = [track(f"{p}0", k, 200000, 205000, 300 * k, appearance(k)) for k, p in enumerate("ABCD")]
+    dec = identity.assign(identity.prepare([long, other, *seeds], None), PLAYERS, {f"{p}0": p for p in "ABCD"})
+    assert dec["A1"].player_id == dec["A2"].player_id == "A"
+    lost = dec["A1"].lost + dec["A2"].lost
+    assert len(lost) == 1 and lost[0][0] >= 56900 and lost[0][1] <= 60100
+
+
 def test_spectator_sitting_beside_the_court_is_left_out():
     h = court.fit_homography(court.COURT_POINTS[:4], np.array([[300, 1000], [1600, 1000], [750, 400], [1150, 400]], float))[0]
     u, v = court.project(h, np.array([[-court.COURT_WIDTH_M / 2 - 1.0, 6.0]]))[0]
@@ -177,3 +219,36 @@ def test_clashing_names_from_a_person_stop_automatic_naming(coach, perception, w
     assert r.status_code == 422
     detail = r.json()["detail"]
     assert "Ben Roy" in detail or "Still missing" in detail
+
+
+def test_serving_team_server_and_returner_from_positions():
+    from pbapi import serving
+    team = {"A": "us", "B": "us", "C": "them", "D": "them"}
+    net = court.NET_Y_M
+    # "us" deep at the near baseline; "them": C deep on the left, D at the kitchen line -> us serve, from the right (B) to C
+    pos = {"A": np.array([-1.5, -0.5]), "B": np.array([1.5, -0.6]), "C": np.array([-1.4, 13.8]), "D": np.array([1.4, net + 2.0])}
+    assert serving.serve_setup(team, pos) == ("us", "B", "C")
+    # the kitchen player was not tracked: the team seen whole and deep is still the serving team
+    del pos["D"]
+    assert serving.serve_setup(team, pos)[0] == "us"
+    # everyone at the kitchen: no serve here
+    close = {k: np.array([v[0], net + (2.0 if v[1] > net else -2.0)]) for k, v in pos.items()}
+    assert serving.serve_setup(team, close) == (None, None, None)
+
+
+def test_a_hitter_named_by_someone_is_not_replaced_by_a_guess():
+    from types import SimpleNamespace as E
+    from pbapi.serving import VERSION, named_elsewhere
+    assert named_elsewhere(E(actor_player_id="A", model_version=None))
+    assert named_elsewhere(E(actor_player_id="A", model_version="frame-estimate-0.1"))
+    assert not named_elsewhere(E(actor_player_id="A", model_version=f"audio-onset-0.2 + {VERSION}"))
+    assert not named_elsewhere(E(actor_player_id=None, model_version="audio-onset-0.2"))
+
+
+def test_winner_follows_from_the_serving_order():
+    from pbapi.serving import winner_from_order as w
+    assert w("us", "A", "them", None) == "them"        # side out
+    assert w("us", "A", "us", "A") == "us"             # same server again: the point was won
+    assert w("us", "A", "us", "B") == "them"           # partner serves next: second server, the point was lost
+    assert w("us", None, "us", "B") is None            # server unknown: cannot tell won from second server
+    assert w(None, None, "us", "A") is None

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from collections import Counter, defaultdict
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -12,12 +13,12 @@ from pickleball_schemas import SCHEMA_VERSION
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import PIPELINE_VERSION, schemas, serializers
+from .. import PIPELINE_VERSION, schemas, serializers, training_data
 from ..analytics import glossary, service as analytics
 from ..analytics.engine import SHOT_CLASSES, ZONES, pct
 from ..db import iso, utcnow
 from ..deps import audit, current_user, get_db, match_for, membership
-from ..models import (Event, Insight, InsightFeedback, Match, MatchPlayer, MetricSnapshot, Player, ProcessingRun, Rally, Track, User,
+from ..models import (Event, Insight, InsightFeedback, Match, MatchPlayer, MetricSnapshot, Player, ProcessingRun, Rally, User,
                       Workspace)
 from .matches import latest_run, source_asset
 from .review import _rally_list
@@ -208,35 +209,18 @@ def export_csv(match_id: str, kind: str, user: User = Depends(current_user), db:
 def export_labels(match_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
     """Verified rallies and shots in the `labels.jsonl` format the training code reads (one SequenceItem).
 
-    Only for workspaces that opted in to training use, and only items a person verified or accepted.
+    Only for workspaces that opted in to training use, and only items a person looked at: not those accepted in bulk.
     This is the governed path from corrections to a dataset version; it does not retrain anything.
     """
     match = match_for(db, user, match_id, "admin")
     workspace = db.get(Workspace, match.workspace_id)
     if not workspace.training_opt_in:
         raise HTTPException(403, "This workspace has not opted in to training use of its footage. An owner can enable it in workspace settings.")
-    rallies = list(db.execute(select(Rally).where(Rally.match_id == match.id, Rally.deleted.is_(False)).order_by(Rally.start_ms)).scalars())
-    verified = [r for r in rallies if r.annotation_status == "verified"]
-    track_label = {}
-    for t in db.execute(select(Track).where(Track.match_id == match.id).order_by(Track.n_points.desc())).scalars():
-        track_label.setdefault(t.id, t.label)
-        if t.match_player_id:
-            track_label.setdefault(t.match_player_id, t.label)
-    events = []
-    for r in verified:
-        shots = db.execute(select(Event).where(Event.rally_id == r.id, Event.deleted.is_(False), Event.event_type == "shot",
-                                               Event.annotation_status == "verified").order_by(Event.timestamp_ms)).scalars().all()
-        for index, e in enumerate(shots, start=1):
-            events.append({"timestamp_ms": e.timestamp_ms, "shot_class": e.shot_class, "rally_id": r.id, "shot_index": index,
-                           "actor_track_id": track_label.get(e.actor_player_id or "") or track_label.get(e.actor_track_id or "")})
-    whole = bool(rallies) and len(verified) == len(rallies)
-    spans = None if whole else [{"start_ms": max(0, r.start_ms - 2000), "end_ms": r.end_ms + 2000} for r in verified]
+    labels = training_data.labels_of(db, match)
     audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="labels.exported", object_type="match", object_id=match.id,
-          match_id=match.id, detail={"rallies": len(verified), "events": len(events)})
+          match_id=match.id, detail={"rallies": len(labels["rallies"]), "events": len(labels["events"])})
     db.commit()
-    return {"item_id": match.id, "features": f"features/{match.id}.npz", "rallies": [{"start_ms": r.start_ms, "end_ms": r.end_ms} for r in verified],
-            "events": events, "labelled_spans": spans,
-            "note": "Rally spans marked verified and their verified shots. labelled_spans is null only when every rally was verified."}
+    return labels
 
 
 # ---------- multi-match profiles (FR-14) ----------
@@ -246,22 +230,29 @@ def _snapshots(db: Session, match_ids: list[str]) -> dict[str, MetricSnapshot]:
     return {s.match_id: s for s in rows}
 
 
-def _flags(snapshot: MetricSnapshot | None) -> list[str]:
+def _whole(match: Match) -> str:
+    """The match a part belongs to: parts of one match share it."""
+    return match.group_id or match.id
+
+
+def _flags(snapshot: MetricSnapshot | None, rallies: int) -> list[str]:
     if snapshot is None:
         return ["not analysed yet"]
     flags = []
     values = snapshot.values
     if snapshot.metric_version != glossary.metric_version():
         flags.append(f"computed with {snapshot.metric_version}; current definitions are {glossary.metric_version()}")
-    if values["sample"]["rallies"] < MIN_PROFILE_RALLIES:
-        flags.append(f"only {values['sample']['rallies']} rallies recorded")
-    if values["quality"]["calibration"] in ("none", "poor"):
+    if rallies < MIN_PROFILE_RALLIES:
+        flags.append(f"only {rallies} rallies recorded")
+    if values["quality"].get("camera_moved"):
+        flags.append("the camera moved: position metrics unavailable")
+    elif values["quality"]["calibration"] in ("none", "poor"):
         flags.append("no usable court calibration: position metrics unavailable")
     return flags
 
 
 @router.get("/players/{player_id}/profile")
-def player_profile(player_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+def player_profile(player_id: str, kind: Literal["singles", "doubles"] | None = None, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
     player = db.get(Player, player_id)
     if player is None:
         raise HTTPException(404, "Not found")
@@ -270,6 +261,15 @@ def player_profile(player_id: str, user: User = Depends(current_user), db: Sessi
                        .where(MatchPlayer.player_id == player.id, Match.status != "deleted")
                        .order_by(Match.date.desc().nulls_last(), Match.created_at.desc())).all()
     snapshots = _snapshots(db, [m.id for _, m in slots])
+    # Singles and doubles are different games: their numbers are never added together.
+    kinds = Counter("singles" if m.format == "singles" else "doubles" for _, m in slots)
+    kind = kind or ("singles" if kinds["singles"] > kinds["doubles"] else "doubles")
+    slots = [(s, m) for s, m in slots if (m.format == "singles") == (kind == "singles")]
+    # The parts of one match count together: a short part is not left out when the match as a whole is long enough.
+    together: Counter = Counter()
+    for _, m in slots:
+        if m.id in snapshots and snapshots[m.id].metric_version == glossary.metric_version():
+            together[_whole(m)] += snapshots[m.id].values["sample"]["rallies"]
     shot_counts: Counter = Counter()
     zone_counts: Counter = Counter()
     rallies_won = rallies_decided = shots = 0
@@ -277,10 +277,10 @@ def player_profile(player_id: str, user: User = Depends(current_user), db: Sessi
     trend = []
     for slot, match in slots:
         snapshot = snapshots.get(match.id)
-        flags = _flags(snapshot)
+        flags = _flags(snapshot, together[_whole(match)])
         row = {"match": serializers.match_summary(match), "team": slot.team, "flags": flags, "included": False}
         version_ok = snapshot is not None and snapshot.metric_version == glossary.metric_version()
-        if version_ok and snapshot.values["sample"]["rallies"] >= MIN_PROFILE_RALLIES:
+        if version_ok and together[_whole(match)] >= MIN_PROFILE_RALLIES:
             values = snapshot.values
             mine = next((p for p in values["players"] if p["id"] == slot.id), None)
             team = values["teams"][slot.team]["rallies_won"]
@@ -294,10 +294,11 @@ def player_profile(player_id: str, user: User = Depends(current_user), db: Sessi
                 shot_counts.update(mine["shot_counts"])
                 zone_counts.update(mine["zone_counts"])
         matches.append(row)
-    included = sum(1 for m in matches if m["included"])
+    included = len({(m["match"]["group"] or m["match"])["id"] for m in matches if m["included"]})
     located = sum(zone_counts.values())
     return {
         "player": {**serializers.player(player), "initials": serializers.initials(player.name)},
+        "kind": kind, "kinds": {"singles": kinds["singles"], "doubles": kinds["doubles"]},
         "matches": matches, "included_matches": included, "insufficient": included == 0,
         "totals": {"rallies_won": rallies_won, "rallies_decided": rallies_decided, "rally_win_rate": pct(rallies_won, rallies_decided),
                    "shots": shots, "shots_located": located},
@@ -322,27 +323,29 @@ def opponents(workspace_id: str, user: User = Depends(current_user), db: Session
     groups: dict[tuple, list[Match]] = defaultdict(list)
     for m in matches:
         them = sorted((p.player_id or p.name.lower(), p.name) for p in m.players if p.team == "them")
-        if them:
+        if them and not (m.group_id and any(p.player_id is None for p in m.players if p.team == "them")):   # not named yet
             groups[tuple(k for k, _ in them)].append(m)
     out = []
     for key, group in groups.items():
         names = sorted(p.name for p in group[0].players if p.team == "them")
-        usable = [m for m in group if m.id in snapshots and snapshots[m.id].metric_version == glossary.metric_version()
-                  and snapshots[m.id].values["sample"]["rallies"] >= MIN_PROFILE_RALLIES]
+        fresh = [m for m in group if m.id in snapshots and snapshots[m.id].metric_version == glossary.metric_version()]
+        together: Counter = Counter()
+        for m in fresh:
+            together[_whole(m)] += snapshots[m.id].values["sample"]["rallies"]
+        usable = [m for m in fresh if together[_whole(m)] >= MIN_PROFILE_RALLIES]
+        met = len({_whole(m) for m in usable})
         wins = sum(1 for m in group if m.score and sum(g["us"] > g["them"] for g in m.score) > sum(g["them"] > g["us"] for g in m.score))
         losses = sum(1 for m in group if m.score and sum(g["them"] > g["us"] for g in m.score) > sum(g["us"] > g["them"] for g in m.score))
         rallies = sum(snapshots[m.id].values["sample"]["rallies"] for m in group if m.id in snapshots)
         tendencies = []
-        if len(usable) >= MIN_SCOUTING_MATCHES:
+        if met >= MIN_SCOUTING_MATCHES:
             def combine(pick) -> tuple[int, int, list[float]]:
-                s = n = 0
-                per_match = []
+                sums: dict[str, list[int]] = defaultdict(lambda: [0, 0])
                 for m in usable:
                     a, b = pick(snapshots[m.id].values)
-                    s, n = s + a, n + b
-                    if b:
-                        per_match.append(100.0 * a / b)
-                return s, n, per_match
+                    sums[_whole(m)][0] += a
+                    sums[_whole(m)][1] += b
+                return sum(a for a, _ in sums.values()), sum(b for _, b in sums.values()), [100.0 * a / b for a, b in sums.values() if b]
 
             def add(metric_id: str, label: str, pick, min_n: int) -> None:
                 s, n, per = combine(pick)
@@ -353,7 +356,7 @@ def opponents(workspace_id: str, user: User = Depends(current_user), db: Session
 
             add("third_shot_drop_share", "Third shot is a drop",
                 lambda v: (v["teams"]["them"]["third_shot_drop_share"]["successes"], v["teams"]["them"]["third_shot_drop_share"]["n"]), 10)
-            add("kitchen_established", "Both players at the kitchen line within five shots",
+            add("kitchen_established", "At the kitchen line within five shots" if len(names) == 1 else "Both players at the kitchen line within five shots",
                 lambda v: (v["teams"]["them"]["kitchen_established"]["successes"], v["teams"]["them"]["kitchen_established"]["n"]), 10)
             add("serve_win_rate", "Rallies won when serving",
                 lambda v: (v["teams"]["them"]["serve_win_rate"]["successes"], v["teams"]["them"]["serve_win_rate"]["n"]), 10)
@@ -367,8 +370,8 @@ def opponents(workspace_id: str, user: User = Depends(current_user), db: Session
         out.append({
             "key": "|".join(key), "names": names, "title": " / ".join(n.split()[-1] for n in names),
             "initials": "".join(n.split()[-1][0] for n in names).upper(),
-            "matches": len(group), "usable_matches": len(usable), "record": {"won": wins, "lost": losses}, "rallies": rallies,
-            "insufficient": len(usable) < MIN_SCOUTING_MATCHES, "min_matches": MIN_SCOUTING_MATCHES,
+            "matches": len({_whole(m) for m in group}), "usable_matches": met, "record": {"won": wins, "lost": losses}, "rallies": rallies,
+            "insufficient": met < MIN_SCOUTING_MATCHES, "min_matches": MIN_SCOUTING_MATCHES,
             "tendencies": tendencies, "match_ids": [m.id for m in group],
             "caveat": "Observed frequencies across the listed matches, not predictions. Ranges show how much they varied match to match.",
         })

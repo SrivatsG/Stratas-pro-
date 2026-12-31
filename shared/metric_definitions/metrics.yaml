@@ -5,6 +5,9 @@
 # Change rules: any change to a formula, a constant or an inclusion rule bumps `version`.
 # Snapshots store the version they were computed with; matches computed with different
 # versions are flagged as not directly comparable.
+#
+# 28 Dec 2026: kitchen_established now also covers singles. No value computed before changes (there were
+# no singles matches), so the version stays.
 
 version: metrics-0.1.0
 
@@ -128,7 +131,9 @@ metrics:
     definition: Share of a player's tracked time spent in each 0.75 m cell of the court plane, during rallies.
     formula: samples in cell / samples during rallies
     requires: [player tracks with identity, court calibration]
-    caveats: Excludes time with no track. Calibration error moves every position; check calibration quality first.
+    caveats: >
+      Excludes time with no track. Calibration error moves every position; check calibration quality first. Not available
+      when the camera moves. In one-sided footage only the half nearest the camera is counted.
     min_sample: 50
 
   - id: kitchen_established
@@ -136,9 +141,9 @@ metrics:
     family: Kitchen control
     definition: >
       A rally counts as "kitchen established" for a team when both of its players are within 3.13 m of the net
-      at the same moment, at one of the rally's first five shot contacts.
+      at the same moment, at one of the rally's first five shot contacts. In singles, when the player is.
     formula: rallies established / rallies where both players have a tracked position at those moments
-    requires: [shot events, player tracks with identity for both partners, court calibration]
+    requires: [shot events, player tracks with identity for every player of the team, court calibration]
     caveats: A working proxy agreed for this product, not an official statistic. Checked only at shot contacts, so a brief arrival between shots can be missed.
     min_sample: 5
 

@@ -54,14 +54,25 @@ export default function RallyPanel({ match, rally, canEdit, time, onSeek, onRall
           </select>
         </label>
       </div>
+      {match.format === "singles" && canEdit && (
+        <p className="dim small singles-tip">Singles: set the winner. Whoever wins serves next, so the server and the hitters of the next rally are filled in for you to check. For the first rally, pick who hit the serve.</p>
+      )}
       {canEdit && (
         <div className="rally-actions">
           <button className="btn small ghost" disabled={busy || time >= rally.end_ms} onClick={() => void patchRally({ start_ms: Math.round(time) })} title="Move the start of this rally to the playhead">Start = playhead</button>
           <button className="btn small ghost" disabled={busy || time <= rally.start_ms} onClick={() => void patchRally({ end_ms: Math.round(time) })} title="Move the end of this rally to the playhead">End = playhead</button>
           <button className="btn small ghost" disabled={busy} onClick={() => void patchRally({ bookmarked: !rally.bookmarked })} aria-pressed={rally.bookmarked}>{rally.bookmarked ? "★ Bookmarked" : "☆ Bookmark"}</button>
           {rally.annotation_status !== "verified" && <button className="btn small" disabled={busy} onClick={() => void patchRally({ verified: true })}>Verify rally</button>}
+          {rally.annotation_status === "verified" && rally.provenance === "coach_verified" && (
+            <button className="btn small ghost" disabled={busy} onClick={() => void patchRally({ verified: false })} title="Undo the verification; the rally goes back to being a candidate to check">Undo verify</button>
+          )}
           <button className="btn small ghost danger" disabled={busy} onClick={() => { if (window.confirm(`Remove rally ${rally.number} from the match record? Its shots stay, outside any rally.`)) void run(() => api.del(`/rallies/${rally.id}`)); }}>Remove</button>
         </div>
+      )}
+      {rally.tags.length > 0 && (
+        <ul className="rally-tags" aria-label="Notes from the detector">
+          {rally.tags.map((t) => <li key={t}>{t}</li>)}
+        </ul>
       )}
       {moved && <p className="dim small orig mono">Model boundaries were {clock(rally.original!.start_ms, true)}–{clock(rally.original!.end_ms, true)}</p>}
 

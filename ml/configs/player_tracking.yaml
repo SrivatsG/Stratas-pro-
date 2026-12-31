@@ -18,6 +18,7 @@ detector:
   batch_size: 4
 tracker:
   min_score: 0.1
+  duplicate_iou: 0.6          # two boxes overlapping this much are one person
   lost_track_buffer_s: 1.0
   track_activation_threshold: 0.5
   high_conf_det_threshold: 0.5
@@ -25,6 +26,8 @@ tracker:
   minimum_consecutive_frames: 2
   stitch_max_gap_s: 2.0       # join a track to one that ended nearby up to this long before; 0 disables
   stitch_max_dist: 1.5        # in box heights
+  jump_box_heights: 0.35      # a box moving further than this between frames (plus running speed) is someone else
+  look_change: 0.42           # fragments dressed more differently than this are never joined
   max_players: 4              # 2 for singles
   court_margin_side_m: 1.5    # with a court calibration: detections off court by more than this are ignored
   court_margin_end_m: 3.5     # ... and behind the baselines

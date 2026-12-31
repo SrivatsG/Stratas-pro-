@@ -13,8 +13,8 @@ import Momentum from "@/components/review/Momentum";
 import RallyPanel from "@/components/review/RallyPanel";
 import SetupPanel from "@/components/review/SetupPanel";
 import VideoReview, { type ReviewHandle } from "@/components/review/VideoReview";
-import { api, type Asset, type Calibration, type Insight, type Landmark, type Match, type Metrics, type Rally, type Run, type Team, type Track } from "@/lib/api";
-import { CAMERA_LABEL, FORMAT_LABEL, STAGE_LABEL, clock, shortDate } from "@/lib/format";
+import { api, type Asset, type Calibration, type Insight, type Landmark, type Match, type MatchGroup, type Metrics, type Rally, type Run, type Team, type Track } from "@/lib/api";
+import { CAMERA_LABEL, FORMAT_LABEL, STAGE_LABEL, clock, shortDate, shortTag } from "@/lib/format";
 import { useLoad } from "@/lib/useLoad";
 
 const TABS = ["Overview", "Rallies", "Court", "Shots", "Insights", "Setup"] as const;
@@ -47,6 +47,10 @@ function MatchReview() {
   const tracksQ = useLoad<Track[]>(`/matches/${id}/tracks`);
   const calQ = useLoad<{ calibration: Calibration | null; landmarks: Landmark[] }>(`/matches/${id}/calibration`);
   const videoQ = useLoad<{ url: string; asset: Asset }>(match?.asset ? `/matches/${id}/video` : null);
+
+  const groupQ = useLoad<MatchGroup>(match?.group ? `/groups/${match.group.id}` : null);
+  const parts = groupQ.data?.parts ?? [];
+  const place = parts.findIndex((p) => p.id === id);
 
   const reloadDerived = useCallback(() => { void metricsQ.reload(true); void insightsQ.reload(true); }, [metricsQ, insightsQ]);
   const reloadAll = useCallback(() => {
@@ -107,7 +111,8 @@ function MatchReview() {
   const dist = values?.shot_distribution;
   const zones = values?.contact_zones[team];
   const sample = values?.sample;
-  const playersById = new Map([...match.players.us, ...match.players.them].map((p) => [p.id, p]));
+  const inView = [...match.players.us, ...match.players.them].filter((p) => p.in_view).length;
+  const noPositions = match.camera_unsteady ? "Not available: the camera moves in this video, so court positions cannot be trusted. Details are in Setup." : null;
 
   const addRally = async () => {
     if (pendingStart === null) { setPendingStart(Math.round(time)); return; }
@@ -121,8 +126,10 @@ function MatchReview() {
   return (
     <div className="db-page">
       <div className="db-top">
-        <p className="crumb mono"><Link href="/dashboard/matches">Matches</Link> <span>/</span> <b>{match.title.us} vs {match.title.them}</b></p>
+        <p className="crumb mono"><Link href="/dashboard/matches">Matches</Link> <span>/</span> {match.group && <><Link href={`/dashboard/matches/group/${match.group.id}`}>{match.group.name}</Link> <span>/</span> </>}<b>{match.group ? `Part ${match.group.position}` : `${match.title.us} vs ${match.title.them}`}</b></p>
         <div className="db-actions">
+          {place > 0 && <Link className="btn small ghost" href={`/dashboard/matches/${parts[place - 1].id}`} aria-label={`Previous part, ${place} of ${parts.length}`}>← Part {place}</Link>}
+          {place >= 0 && place < parts.length - 1 && <Link className="btn small ghost" href={`/dashboard/matches/${parts[place + 1].id}`} aria-label={`Next part, ${place + 2} of ${parts.length}`}>Part {place + 2} →</Link>}
           {match.is_sample && <span className="chip dim">Sample data · not a real match</span>}
           <StatusChip match={live} />
           <Link className="btn small primary" href={`/dashboard/matches/${id}/report`}>Export report</Link>
@@ -145,7 +152,7 @@ function MatchReview() {
         </div>
         <div className="sb-team them"><div><b>{match.title.them}</b><small className="mono">{match.players.them.map((p) => p.name).join(" · ")}</small></div><span className="sb-badge ivory">OPP</span></div>
         <p className="sb-meta mono">
-          {[match.event, FORMAT_LABEL[match.format], shortDate(match.date), CAMERA_LABEL[match.camera_profile], match.asset?.duration_ms ? clock(match.asset.duration_ms) : null].filter(Boolean).join(" · ")}
+          {[match.event, FORMAT_LABEL[match.format], shortDate(match.date), CAMERA_LABEL[match.camera_profile], match.clip ? `${clock(match.clip.start_ms)}–${match.clip.end_ms ?? match.asset?.duration_ms ? clock(match.clip.end_ms ?? match.asset!.duration_ms!) : "end"} of the video` : match.asset?.duration_ms ? clock(match.asset.duration_ms) : null].filter(Boolean).join(" · ")}
           {live.run && <span className="lineage" title={Object.entries(live.run.model_versions).map(([k, v]) => `${k}: ${v}`).join("\n") || "no models ran"}> · lineage {live.run.pipeline_version}</span>}
           {metricsQ.data && <span> · {metricsQ.data.metric_version}</span>}
         </p>
@@ -169,8 +176,11 @@ function MatchReview() {
         <p className="evidence mono" aria-label="Evidence behind the numbers on this page">
           <span>{sample.rallies} rallies</span><span>{sample.shots} shots · {sample.shots_verified} verified by a person</span>
           <span>{sample.shots_located} located on court</span>
-          <span className={values!.quality.calibration === "good" ? "ok" : "warn"}>calibration {values!.quality.calibration}</span>
-          <span className={values!.quality.players_tracked === playersById.size ? "ok" : "warn"}>{values!.quality.players_tracked}/{playersById.size} players tracked</span>
+          {match.view === "one_side" && <span className="warn">one side filmed · {inView} player{inView === 1 ? "" : "s"} in view</span>}
+          {match.camera_unsteady ? <span className="warn">camera moves · court positions off</span> : <>
+            <span className={values!.quality.calibration === "good" ? "ok" : "warn"}>calibration {values!.quality.calibration}</span>
+            <span className={values!.quality.players_tracked >= inView ? "ok" : "warn"}>{values!.quality.players_tracked}/{inView} players tracked</span>
+          </>}
           {toReview > 0 && <button className="linkish" onClick={() => { setTab("Rallies"); setFilter("Review"); }}>{values!.quality.needs_review} items need review</button>}
           {suppressed.length > 0 && canEdit && <button className="linkish" onClick={() => void api.patch(`/matches/${id}`, { suppressed_metrics: [] }).then(() => metricsQ.reload(true))}>{suppressed.length} metric{suppressed.length > 1 ? "s" : ""} hidden · show</button>}
         </p>
@@ -186,7 +196,7 @@ function MatchReview() {
       </div>
 
       <div className="db-grid">
-        <VideoReview ref={review} match={match} videoUrl={videoQ.data?.url ?? null} durationMs={duration} rallies={rallies} calibration={calQ.data?.calibration ?? null}
+        <VideoReview ref={review} match={match} videoUrl={videoQ.data?.url ?? null} durationMs={duration} rallies={rallies} calibration={match.camera_unsteady ? null : calQ.data?.calibration ?? null}
           selectedRallyId={selected} onTime={setTime} onPickRally={(r) => setSelected(r.id)}
           footer={canEdit && (
             <div className="tagbar">
@@ -228,7 +238,7 @@ function MatchReview() {
             )}
             <article className="panel span-5">
               <header><p className="eyebrow">Contact zones · rallies won</p><Info id="contact_zone" /></header>
-              {values.contact_zones.us.won.insufficient ? <p className="empty">Insufficient evidence: {values.contact_zones.us.won.n_contacts} located contacts. Needs calibration, named tracks and tagged shots.</p>
+              {values.contact_zones.us.won.insufficient ? <p className="empty">{noPositions ?? `Insufficient evidence: ${values.contact_zones.us.won.n_contacts} located contacts. Needs calibration, named tracks and tagged shots.`}</p>
                 : <ZoneMap shares={values.contact_zones.us.won.shares} n={values.contact_zones.us.won.n_contacts} unit="contacts" caption="Our contacts in rallies won" />}
             </article>
           </>
@@ -251,7 +261,7 @@ function MatchReview() {
                   <span className="mono id">{r.number}</span>
                   <span className="mono">{clock(r.start_ms)}</span>
                   <span className="mono">{clock(r.duration_ms)}</span>
-                  <span className="tag seqline">{r.bookmarked && <i className="star" aria-label="bookmarked">★</i>}{r.events.slice(0, 9).map((e) => e.shot_class).join(" › ") || "no shots tagged"}{r.events.length > 9 && " …"}{r.needs_review && <i className="flag">review</i>}</span>
+                  <span className="tag seqline">{r.bookmarked && <i className="star" aria-label="bookmarked">★</i>}{r.events.slice(0, 9).map((e) => e.shot_class).join(" › ") || "no shots tagged"}{r.events.length > 9 && " …"}{r.needs_review && <i className="flag">review</i>}{r.tags.map((t) => <i key={t} className="flag" title={t}>{shortTag(t)}</i>)}</span>
                   <span className="mono">{r.events.length}</span>
                   <span className={`result ${r.winner ?? ""}`}>{r.winner === "us" ? "Won" : r.winner === "them" ? "Lost" : "—"}<small>{r.ended_by}</small></span>
                   <span className={`mono conf ${r.provenance !== "model_candidate" ? "hi" : r.confidence < 0.7 ? "lo" : ""}`}>{r.provenance === "model_candidate" ? r.confidence.toFixed(2) : "✓"}</span>
@@ -272,11 +282,11 @@ function MatchReview() {
                   <button aria-pressed={team === "them"} onClick={() => setTeam("them")}>{match.title.them}</button>
                 </div>
               </header>
-              {!zones || zones.all.insufficient ? <p className="empty">Insufficient evidence: {zones?.all.n_contacts ?? 0} located contacts for this team. Zones need court calibration, named player tracks and tagged shots.</p> : (
+              {!zones || zones.all.insufficient ? <p className="empty">{noPositions ?? `Insufficient evidence: ${zones?.all.n_contacts ?? 0} located contacts for this team. Zones need court calibration, named player tracks and tagged shots.`}</p> : (
                 <>
                   <div className="zone-pair wide">
-                    <ZoneMap shares={zones.won.shares} n={zones.won.n_contacts} unit="contacts" caption="Rallies this team won" />
-                    <ZoneMap shares={zones.lost.shares} n={zones.lost.n_contacts} unit="contacts" caption="Rallies this team lost" />
+                    <ZoneMap shares={zones.won.shares} n={zones.won.n_contacts} unit="contacts" caption="Rallies this team won" team={team} />
+                    <ZoneMap shares={zones.lost.shares} n={zones.lost.n_contacts} unit="contacts" caption="Rallies this team lost" team={team} />
                   </div>
                   <p className="obs">Left and right are from the hitter&rsquo;s own view, facing the net. Observational: where contacts happen and how rallies end are associated, not shown to be cause and effect.</p>
                 </>
@@ -284,15 +294,15 @@ function MatchReview() {
             </article>
             <article className="panel span-12">
               <header><div className="eyebrow">Court occupancy · during {values.occupancy.scope} <Info id="court_occupancy" /></div>
-                <span className="chip dim">partner spacing <Info id="partner_spacing" /> us {values.partner_spacing.us.mean_m ?? "—"} m · opp {values.partner_spacing.them.mean_m ?? "—"} m</span></header>
-              {Object.keys(values.occupancy.players).length === 0 ? <p className="empty">No calibrated, named player tracks yet. Calibrate the court and name the tracks in Setup.</p> : (
+                {match.format !== "singles" && <span className="chip dim">partner spacing <Info id="partner_spacing" /> us {values.partner_spacing.us.mean_m ?? "—"} m · opp {values.partner_spacing.them.mean_m ?? "—"} m</span>}</header>
+              {Object.keys(values.occupancy.players).length === 0 ? <p className="empty">{noPositions ?? "No calibrated, named player tracks yet. Calibrate the court and name the tracks in Setup."}</p> : (
                 <div className="heat-grid">
-                  {[...match.players.us, ...match.players.them].map((p) => {
+                  {[...match.players.us, ...match.players.them].filter((p) => p.in_view).map((p) => {
                     const occ = values.occupancy.players[p.id];
                     return (
                       <div key={p.id}>
                         <p className="heat-name"><b>{p.name}</b><span className="mono dim">{occ ? `${occ.kitchen_share}% at the kitchen line` : "not tracked"}</span></p>
-                        {occ && !occ.insufficient ? <CourtMap heat={{ grid: occ.grid, cols: values.occupancy.cols, rows: values.occupancy.rows, cell_m: values.occupancy.cell_m }}
+                        {occ && !occ.insufficient ? <CourtMap heat={{ grid: occ.grid, cols: values.occupancy.cols, rows: values.occupancy.rows, cell_m: values.occupancy.cell_m }} heatTeam={match.players.us.some((u) => u.id === p.id) ? "us" : "them"}
                           label={`Court occupancy of ${p.name}`} caption={`${occ.samples} position samples`} /> : <p className="empty small">Insufficient evidence</p>}
                       </div>
                     );
@@ -312,7 +322,7 @@ function MatchReview() {
                   <button aria-pressed={team === "them"} onClick={() => setTeam("them")}>{match.title.them}</button>
                 </div></header>
               {dist[team].total === 0 ? <p className="empty">No shots with a known hitter for this team yet.</p>
-                : <ShotMix data={dist[team].rows.map((r) => ({ cls: r.cls, count: r.count, conf: r.avg_confidence }))} />}
+                : <ShotMix data={dist[team].rows.map((r) => ({ cls: r.cls, count: r.count, conf: r.avg_confidence }))} team={team} />}
             </article>
             <article className="panel span-5">
               <header><p className="eyebrow">By player</p></header>

@@ -42,6 +42,7 @@ OPTION_DEFAULTS = {"target_fps": 30.0, "batch_size": 4, "court_frames": 15, "bal
                    "describe_players": True,
                    # without trained rally / contact models, propose rallies and shot times from paddle sounds
                    "audio_contacts": True}
+LOOKS_PER_S = 6.0            # how often each player's clothing is described while detecting
 PRETRAINED = "pretrained"
 PRETRAINED_VERSION = "rtdetr_v2_r18vd-coco-pretrained"
 
@@ -90,9 +91,11 @@ def version_of(component: str, checkpoint: Path | str) -> str:
 
 
 class VideoFrames:
-    """Frames of a video on a regular grid (every `step`-th source frame), read forwards, as RGB arrays."""
+    """Frames of a video on a regular grid (every `step`-th source frame), read forwards, as RGB arrays.
 
-    def __init__(self, path: Path, target_fps: float | None = None):
+    `window` = (start_ms, end_ms) reads only that part of the file; frame 0 and time 0 are then its start."""
+
+    def __init__(self, path: Path, target_fps: float | None = None, window: tuple[int, int | None] | None = None):
         import cv2
 
         self._cv2 = cv2
@@ -106,12 +109,21 @@ class VideoFrames:
         self.height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         if self.src_fps <= 0 or self.src_frames < 2 or self.width <= 0 or self.height <= 0:
             raise ValueError(f"{self.path} reports no usable frames (fps {self.src_fps}, frames {self.src_frames})")
+        self.first = 0                                  # source frame the grid starts at
+        if window is not None:
+            self.first = min(self.src_frames, max(0, int(round(window[0] * self.src_fps / 1000.0))))
+            last = self.src_frames if window[1] is None else min(self.src_frames, int(round(window[1] * self.src_fps / 1000.0)))
+            self.src_frames = last - self.first
+            if self.src_frames < 2:
+                raise ValueError(f"{self.path}: nothing to read between {window[0]} and {window[1]} ms")
         self.step = max(1, int(round(self.src_fps / target_fps))) if target_fps else 1
         self.fps = self.src_fps / self.step
         self.n = (self.src_frames + self.step - 1) // self.step
-        self._next = 0                                  # next source frame the decoder will return
+        self._next = self.first                         # next source frame the decoder will return
         self._recent: deque[tuple[int, np.ndarray]] = deque(maxlen=8)
         self._last: np.ndarray | None = None
+        if self.first:
+            self.rewind()
 
     def __len__(self) -> int:
         return self.n
@@ -124,7 +136,7 @@ class VideoFrames:
         for index, frame in self._recent:
             if index == i:
                 return frame
-        target = i * self.step
+        target = self.first + i * self.step
         if target < self._next:
             self.cap.set(self._cv2.CAP_PROP_POS_FRAMES, target)
             self._next = target
@@ -150,7 +162,7 @@ class VideoFrames:
         picks = np.unique(np.linspace(0, self.n - 1, num=min(count, self.n)).round().astype(int))
         out = []
         for i in picks:
-            self.cap.set(self._cv2.CAP_PROP_POS_FRAMES, int(i) * self.step)
+            self.cap.set(self._cv2.CAP_PROP_POS_FRAMES, self.first + int(i) * self.step)
             ok, bgr = self.cap.read()
             if ok:
                 out.append((int(i), self._cv2.cvtColor(bgr, self._cv2.COLOR_BGR2RGB)))
@@ -158,8 +170,8 @@ class VideoFrames:
         return out
 
     def rewind(self) -> None:
-        self.cap.set(self._cv2.CAP_PROP_POS_FRAMES, 0)
-        self._next = 0
+        self.cap.set(self._cv2.CAP_PROP_POS_FRAMES, self.first)
+        self._next = self.first
         self._recent.clear()
 
     def close(self) -> None:
@@ -201,13 +213,16 @@ def calibrate(video: VideoFrames, checkpoint: Path, device, count: int) -> dict 
 
 
 def track_players(video: VideoFrames, detector: Path | str, tracker_file: Path | None, device, batch_size: int,
-                  progress: Callable[[float], None], homography: np.ndarray | None = None, stats: dict | None = None) -> list[dict]:
+                  progress: Callable[[float], None], homography: np.ndarray | None = None, stats: dict | None = None,
+                  describe: bool = True, max_players: int | None = None) -> list[dict]:
     """Detect players on every grid frame, then track. Returns [{"track_id", "points": [[t_ms, x1, y1, x2, y2, score], ...]}].
 
+    `max_players` caps how many people are followed at once (fewer than four for one-sided footage).
     With a court homography, people standing off court (spectators, players on other courts) are
-    ignored; `stats["off_court"]` then counts the detections dropped."""
+    ignored; `stats["off_court"]` then counts the detections dropped. With `describe`, clothing is
+    described a few times a second: the tracker uses it, and each track carries it as "appearance"."""
     from . import metrics
-    from .components import player_detection as pd, player_tracking as pt
+    from .components import player_detection as pd, player_identity as pi, player_tracking as pt
 
     if str(detector) == PRETRAINED:
         model, prep = pd.build_model(dict(pd.MODEL_DEFAULTS))
@@ -218,17 +233,27 @@ def track_players(video: VideoFrames, detector: Path | str, tracker_file: Path |
     params = dict(pt.TRACKER_DEFAULTS)
     if tracker_file is not None:
         params.update(pt.load_tracker(tracker_file)["tracker"])
+    if max_players:
+        params["max_players"] = max_players
     video.rewind()
     detections: pt.Detections = []
+    looks: pt.Looks = {}
+    look_every = max(1, int(round(video.fps / LOOKS_PER_S)))
     for start in range(0, video.n, batch_size):
         images = [video.read(i) for i in range(start, min(video.n, start + batch_size))]
-        detections.extend(pd.detect_images(model, prep, images, device, min_score=min(0.05, params["min_score"]), batch_size=batch_size))
+        found = pd.detect_images(model, prep, images, device, min_score=min(0.05, params["min_score"]), batch_size=batch_size)
+        for k, rows in enumerate(found):
+            if describe and (start + k) % look_every == 0:
+                described = pi.describe_clear(images[k], rows)
+                if described:
+                    looks[start + k] = described
+        detections.extend(found)
         progress(start / video.n)
     if homography is not None:
         detections, dropped = pt.court_filter(detections, homography, params)
         if stats is not None:
             stats["off_court"] = dropped
-    tracks = pt.track_clip(detections, video.fps, params)
+    tracks = pt.track_clip(detections, video.fps, params, homography, looks)
     out = []
     for tid in sorted(tracks):
         points = []
@@ -237,7 +262,8 @@ def track_players(video: VideoFrames, detector: Path | str, tracker_file: Path |
             score = max((s for b, s in rows if metrics.iou(b, box) >= 0.5), default=0.5)
             points.append([video.time_ms(frame), *(float(v) for v in box), float(score)])
         if points:
-            out.append({"track_id": str(tid), "points": points})
+            seen = [(video.time_ms(tracks[tid][i][0]), v) for i, v in pt.track_looks(tracks[tid], looks)]
+            out.append({"track_id": str(tid), "points": points, "appearance": pi.summarise(seen)})
     return out
 
 
@@ -344,9 +370,27 @@ def timeline(mf: F_.MatchFeatures, records: list[dict], models: dict, device, op
 
 # ---------- the whole thing ----------
 
+def _shift(result: dict, by_ms: int) -> None:
+    """Move every time in a result by `by_ms`: from times inside the window to times in the file."""
+    for track in result["tracks"]:
+        track["points"] = [[p[0] + by_ms, *p[1:]] for p in track["points"]]
+    if result["ball"]:
+        result["ball"]["points"] = [[p[0] + by_ms, *p[1:]] for p in result["ball"]["points"]]
+    for rally in result["rallies"]:
+        rally["start_ms"], rally["end_ms"] = rally["start_ms"] + by_ms, rally["end_ms"] + by_ms
+    for event in result["events"]:
+        event["timestamp_ms"] += by_ms
+    if result["calibration"]:
+        result["calibration"]["frame_ms"] += by_ms
+
+
 def run_video(video_path: Path, *, models_file: Path | None = None, models: dict | None = None, homography: list | None = None,
-              out_dir: Path, device: str = "auto", progress: Progress | None = None) -> dict:
-    """Run every configured stage on one video. See the module docstring for the result."""
+              out_dir: Path, device: str = "auto", progress: Progress | None = None, max_players: int | None = None,
+              window: tuple[int, int | None] | None = None) -> dict:
+    """Run every configured stage on one video, or on the part of it inside `window` (start_ms, end_ms).
+
+    Times in the result are times in the file. The artifact files count from the start of the window,
+    which inference.json records. See the module docstring for the result."""
     from .engine import resolve_device
 
     models = models or load_models_file(models_file)
@@ -355,7 +399,8 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
     report: Progress = progress or (lambda stage, fraction: None)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    video = VideoFrames(Path(video_path), options["target_fps"])
+    video = VideoFrames(Path(video_path), options["target_fps"], window)
+    offset_ms = int(round(video.first * 1000.0 / video.src_fps))
     stages = {s: {"status": "skipped", "detail": "", "seconds": 0.0, "model_version": None} for s in STAGES}
     files: dict[str, str] = {}
     model_seconds = 0.0
@@ -406,7 +451,8 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
             player_stats: dict = {}
             found_tracks = timed("players", lambda: track_players(video, models["player_detection"], models.get("player_tracking"), dev,
                                                                   int(options["batch_size"]), lambda f: report("players", f),
-                                                                  homography=h, stats=player_stats))
+                                                                  homography=h, stats=player_stats, describe=bool(options.get("describe_players")),
+                                                                  max_players=max_players))
             if found_tracks is not None:
                 tracks = found_tracks
                 detail = f"{len(tracks)} tracks at {video.fps:g} fps"
@@ -421,15 +467,17 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
                     from .components import player_identity
 
                     t_desc = time.monotonic()
+                    bare = [t for t in tracks if not t.get("appearance")]     # never seen clear of others while detecting
                     try:
-                        looks = player_identity.describe_tracks(video.path, tracks)
+                        looks = player_identity.describe_tracks(video.path, bare, offset_ms=offset_ms) if bare else {}
                     except Exception as exc:  # noqa: BLE001 - naming falls back to the rules alone
                         stages["players"].setdefault("warnings", []).append(f"Clothing could not be described ({exc}); "
                                                                              "naming players will rely on positions only.")
                     else:
-                        for track in tracks:
+                        for track in bare:
                             track["appearance"] = looks.get(track["track_id"])
-                        stages["players"]["detail"] += f"; clothing described for {len(looks)} tracks"
+                        described = sum(1 for t in tracks if t.get("appearance"))
+                        stages["players"]["detail"] += f"; clothing described for {described} tracks"
                     stages["players"]["seconds"] += time.monotonic() - t_desc
         else:
             stages["players"]["detail"] = "no player detector configured"
@@ -498,16 +546,21 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
             report("rallies", 0.0)
             t0 = time.monotonic()
             try:
-                rallies, events, info = audio_contacts.detect(video.path)
+                # calibrated tracks let it push rally ends on while play still looks live
+                rallies, events, info = audio_contacts.detect(video.path, tracks=records if h is not None else None, window=window)
             except Exception as exc:  # noqa: BLE001 - no audio is common (muted exports); not a failure of the run
                 stages["rallies"]["detail"] = stages["shots"]["detail"] = f"{reason}; paddle sounds not usable ({exc})"
             else:
                 result["rallies"], result["events"] = rallies, events
                 spent = time.monotonic() - t0
-                for name, what in (("rallies", f"{info['rallies']} rally candidates"), ("shots", f"{info['hits']} shot-time candidates")):
+                rally_note = (f"; {info['ends_extended']} ends pushed on while play still looked live"
+                              if info["live_play"] else "; rally ends not checked against player movement (needs a calibration)")
+                rally_note += f"; {info['tagged_two_points']} tagged to check for two points" if info["tagged_two_points"] else ""
+                for name, what, note in (("rallies", f"{info['rallies']} rally candidates", rally_note),
+                                         ("shots", f"{info['hits']} shot-time candidates", "")):
                     stages[name].update(status="done", proposed=True, model_version=audio_contacts.VERSION, seconds=spent,
                                         detail=f"{what} from paddle sounds (untrained; check each one). "
-                                               f"{info['serve_bounces'] + info['bounce_before_hit']} ball bounces left out")
+                                               f"{info['serve_bounces'] + info['bounce_before_hit'] + info['bounces_by_sound']} ball bounces left out{note}")
         else:
             stages["rallies"]["detail"] = stages["shots"]["detail"] = reason
 
@@ -533,7 +586,10 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
     for stage in stages.values():
         stage["seconds"] = round(float(stage["seconds"]), 2)
     result["gpu_seconds"] = round(model_seconds, 2) if dev.type == "cuda" else 0.0
+    if offset_ms:
+        _shift(result, offset_ms)
     (out_dir / "inference.json").write_text(json.dumps({"video": result["video"], "stages": stages, "device": dev.type,
+                                                        "window_start_ms": offset_ms,
                                                         "models": {k: str(v) for k, v in models.items() if k != "options"},
                                                         "options": options}, indent=2), encoding="utf-8")
     files["inference.json"] = str(out_dir / "inference.json")

@@ -5,6 +5,7 @@ from __future__ import annotations
 from .db import iso
 from .models import (Asset, AuditLog, Calibration, Correction, Event, Insight, Match, Membership, Player, ProcessingRun, Rally, Track,
                      User, Workspace)
+from .storage import LIBRARY
 
 
 def user(u: User) -> dict:
@@ -34,12 +35,14 @@ def initials(name: str) -> str:
 def match_players(m: Match) -> dict:
     out: dict = {"us": [], "them": []}
     for p in m.players:
-        out[p.team].append({"id": p.id, "player_id": p.player_id, "name": p.name, "position": p.position, "initials": initials(p.name)})
+        out[p.team].append({"id": p.id, "player_id": p.player_id, "name": p.name, "position": p.position, "initials": initials(p.name),
+                            "in_view": m.view != "one_side" or p.in_view})
     return out
 
 
 def team_title(players: list[dict]) -> str:
-    return " / ".join(p["name"].split()[-1] for p in players) if players else "—"
+    """Surnames; someone not on the roster yet ("Green shirt") is written out."""
+    return " / ".join(p["name"].split()[-1] if p["player_id"] else p["name"] for p in players) if players else "—"
 
 
 def match_summary(m: Match, extra: dict | None = None) -> dict:
@@ -49,7 +52,9 @@ def match_summary(m: Match, extra: dict | None = None) -> dict:
     lost = sum(1 for g in games if g["them"] > g["us"])
     return {
         "id": m.id, "workspace_id": m.workspace_id, "event": m.event, "date": m.date, "format": m.format,
-        "camera_profile": m.camera_profile, "court": m.court, "score": games,
+        "camera_profile": m.camera_profile, "view": m.view, "camera_moved": m.camera_moved, "camera_still": m.camera_still,
+        "camera_unsteady": m.camera_unsteady, "clip": {"start_ms": m.clip[0], "end_ms": m.clip[1]} if m.clip else None,
+        "group": {"id": m.group.id, "name": m.group.name, "position": m.group_position} if m.group else None, "court": m.court, "score": games,
         "result": {"us": won, "them": lost} if games else None,
         "players": players, "title": {"us": team_title(players["us"]), "them": team_title(players["them"])},
         "status": m.status, "status_detail": m.status_detail, "rights_status": m.rights_status, "is_sample": m.is_sample,
@@ -61,7 +66,8 @@ def match_summary(m: Match, extra: dict | None = None) -> dict:
 def asset(a: Asset) -> dict:
     return {"id": a.id, "kind": a.kind, "name": a.name, "filename": a.filename, "content_type": a.content_type, "size_bytes": a.size_bytes,
             "sha256": a.sha256, "duration_ms": a.duration_ms, "fps": a.fps, "width": a.width, "height": a.height,
-            "frame_count": a.frame_count, "codec": a.codec, "status": a.status, "warnings": a.warnings or [], "created_at": iso(a.created_at)}
+            "frame_count": a.frame_count, "codec": a.codec, "status": a.status, "warnings": a.warnings or [],
+            "in_place": a.storage_key.startswith(LIBRARY), "created_at": iso(a.created_at)}
 
 
 def run(r: ProcessingRun, attempts: int | None = None, full: bool = False) -> dict:

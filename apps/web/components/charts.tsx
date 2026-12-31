@@ -2,17 +2,20 @@
 // ATP-style mirrored head-to-head bars, Wimbledon-style momentum flow, NBA-style
 // zone charts and Hawk-Eye-style placement summaries. Pure SVG/HTML, no chart lib.
 //
-// Encoding rule: our team = solid lime, opponents = ivory with a hatch/outline
-// (secondary cue — the pair's tritan separation is only 6.1 ΔE). Every series is
+// Encoding rule: our team = solid lime, opponents = cyan with a hatch/outline
+// (secondary cue — so the pair also reads without colour). Every series is
 // also direct-labelled, so identity never relies on colour alone.
 
 import { SHOT_CLASSES, type ShotClass } from "@/lib/api";
 
+/** Fill colour of a heat map, as "r,g,b": it follows the team being shown. */
+export const TEAM_RGB = { us: "185,242,20", them: "20,220,210" };
+
 const Defs = () => (
   <defs>
     <pattern id="hatch-ivory" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-      <rect width="6" height="6" fill="rgba(246,242,232,0.08)" />
-      <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(246,242,232,0.55)" strokeWidth="1.5" />
+      <rect width="6" height="6" fill="rgba(20,220,210,0.10)" />
+      <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(20,220,210,0.75)" strokeWidth="1.5" />
     </pattern>
   </defs>
 );
@@ -95,7 +98,7 @@ export function PointFlow({ flow, games }: { flow: { game: number; results: numb
             </text>
           </g>
         ))}
-        <path d={area} fill="rgba(212,255,58,0.16)" clipPath="url(#flow-above)" />
+        <path d={area} fill="rgba(185,242,20,0.16)" clipPath="url(#flow-above)" />
         <path d={area} fill="url(#hatch-ivory)" clipPath="url(#flow-below)" />
         <path d={path} className="flow-line" pathLength={1} />
         {pts.map((p, i) => (
@@ -118,14 +121,14 @@ export function PointFlow({ flow, games }: { flow: { game: number; results: numb
 
 type ZoneShares = { kitchenL: number; kitchenR: number; transitionL: number; transitionR: number; baselineL: number; baselineR: number };
 
-export function ZoneMap({ shares, n, caption, unit = "rallies", what = "contacts" }: { shares: ZoneShares; n: number; caption: string; unit?: string; what?: string }) {
+export function ZoneMap({ shares, n, caption, unit = "rallies", what = "contacts", team = "us" }: { shares: ZoneShares; n: number; caption: string; unit?: string; what?: string; team?: "us" | "them" }) {
   const W = 360, H = 300, x0 = 30, x1 = 330, yK = 40, yT = 120, yB = 205, yE = 280;
   const max = Math.max(...Object.values(shares), 1e-9);
   const zone = (key: keyof ZoneShares, x: number, yTop: number, h: number, name: string) => {
     const v = shares[key];
     return (
       <g key={key}>
-        <rect x={x + 1} y={yTop + 1} width={(x1 - x0) / 2 - 2} height={h - 2} rx="3" fill={`rgba(212,255,58,${(0.04 + Math.pow(v / max, 1.8) * 0.82).toFixed(3)})`}>
+        <rect x={x + 1} y={yTop + 1} width={(x1 - x0) / 2 - 2} height={h - 2} rx="3" fill={`rgba(${TEAM_RGB[team]},${(0.04 + Math.pow(v / max, 1.8) * 0.82).toFixed(3)})`}>
           <title>{`${name}: ${v}% of ${what} · n=${n} ${unit}`}</title>
         </rect>
         <text x={x + (x1 - x0) / 4} y={yTop + h / 2 + 2} textAnchor="middle" className={v / max > 0.72 ? "zone-val dark" : "zone-val"}>{v}%</text>
@@ -155,12 +158,12 @@ export function ZoneMap({ shares, n, caption, unit = "rallies", what = "contacts
   );
 }
 
-export function ShotMix({ data }: { data: { cls: ShotClass; count: number; conf: number | null }[] }) {
+export function ShotMix({ data, team = "us" }: { data: { cls: ShotClass; count: number; conf: number | null }[]; team?: "us" | "them" }) {
   const total = data.reduce((a, d) => a + d.count, 0);
   const max = Math.max(...data.map((d) => d.count), 1);
   const ordered = SHOT_CLASSES.map((c) => data.find((d) => d.cls === c)!).filter(Boolean);
   return (
-    <div className="shotmix" role="table" aria-label="Shot classes by count with average model confidence">
+    <div className={`shotmix ${team}`} role="table" aria-label="Shot classes by count with average model confidence">
       {ordered.map((d) => (
         <div className={`shot-row ${d.cls === "unknown" ? "unknown" : ""}`} role="row" key={d.cls} title={`${d.cls}: ${d.count} shots (${((d.count / total) * 100).toFixed(1)}%)${d.cls === "unknown" ? " · not classifiable from this footage" : d.conf ? ` · avg model confidence ${d.conf.toFixed(2)}` : " · all labelled by a person"}`}>
           <span role="cell" className="shot-name">{d.cls}</span>

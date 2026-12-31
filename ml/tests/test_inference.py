@@ -364,3 +364,25 @@ def test_cvat_image_export_for_court(tmp_path):
     not_cvat.write_text("<root/>", encoding="utf-8")
     with pytest.raises(ValueError, match="not a CVAT"):
         cvat.CvatExport(not_cvat)
+
+
+def test_video_frames_window(tmp_path):
+    frames = [np.full((48, 64, 3), 10 * i, dtype=np.uint8) for i in range(20)]
+    path = write_video(tmp_path / "w.mp4", frames, 10.0, (64, 48))
+    whole, part = inference.VideoFrames(path), inference.VideoFrames(path, window=(500, 1500))
+    assert part.n == 10 and part.time_ms(0) == 0
+    for i in (0, 4, 9, 2):                               # forwards, then back
+        assert abs(float(part.read(i).mean()) - float(whole.read(5 + i).mean())) < 3
+    assert [i for i, _ in part.sample(3)][0] == 0 and abs(float(part.read(0).mean()) - 50) < 6
+    assert inference.VideoFrames(path, window=(500, None)).n == 15
+    with pytest.raises(ValueError):
+        inference.VideoFrames(path, window=(5000, None))
+
+
+def test_times_in_a_part_are_times_in_the_file():
+    result = {"tracks": [{"points": [[0, 1, 2, 3, 4, 0.9]]}], "ball": {"points": [[10, 5, 5, 0.5]]}, "rallies": [{"start_ms": 1, "end_ms": 2}],
+              "events": [{"timestamp_ms": 3}], "calibration": {"frame_ms": 4}}
+    inference._shift(result, 1000)
+    assert result["tracks"][0]["points"] == [[1000, 1, 2, 3, 4, 0.9]] and result["ball"]["points"][0][0] == 1010
+    assert result["rallies"] == [{"start_ms": 1001, "end_ms": 1002}] and result["events"][0]["timestamp_ms"] == 1003
+    assert result["calibration"]["frame_ms"] == 1004

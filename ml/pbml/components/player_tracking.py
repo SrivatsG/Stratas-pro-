@@ -3,11 +3,15 @@
 Nothing is trained here. "Training" is a parameter sweep on the train + val clips; the best
 setting is written to tracker.json, which plays the role of the checkpoint.
 
-Tracker    ByteTrack (Roboflow `trackers`, Apache-2.0). After tracking, fragments are stitched:
-           a track that starts shortly after another one ended nearby continues that identity.
-           At most `max_players` tracks (4 for doubles) are kept at any moment: longer tracks
-           win where more overlap. Over a whole match a player's identity breaks into several
-           tracks (long pauses, leaving the frame); all of them are kept, one after another,
+Tracker    ByteTrack (Roboflow `trackers`, Apache-2.0). A track whose box jumps has moved on to
+           someone else and is cut there. Fragments are then stitched: a track that starts shortly
+           after another one ended nearby continues that identity, unless the two are dressed
+           differently. (Swaps without a jump are cut later, in `pbapi.identity`, once the players'
+           own clothing is known.)
+           At most `max_players` tracks (4 for doubles) are kept at any moment. Where more overlap,
+           the lesser track loses those frames only, never its whole length, and people standing
+           still beside the court give way first. Over a whole match a player's identity breaks into
+           several tracks (long pauses, leaving the frame); all of them are kept, one after another,
            and a person joins them by naming the player in the dashboard.
 Court      With a court calibration, detections whose feet fall outside the court plus a margin
            are dropped before tracking. Without it, people who stay in view all session
@@ -32,14 +36,16 @@ from scipy.optimize import linear_sum_assignment
 from .. import court, imaging, metrics
 from ..datasets import TrackClip, list_frames, load_split
 from ..runlog import section, write_json
-from . import RunContext
+from . import RunContext, player_identity
 
 Box = tuple[float, float, float, float]
 Detections = list[list[tuple[Box, float]]]           # per frame: [(box, score)]
 Tracks = dict[int, list[tuple[int, Box]]]            # track id -> [(frame, box)], frames ascending
+Looks = dict[int, list[tuple[Box, np.ndarray]]]      # frame -> [(box, clothing description)] for some frames
 
 TRACKER_DEFAULTS = {
     "min_score": 0.1,                    # detections below this never reach the tracker
+    "duplicate_iou": 0.6,                # two boxes overlapping this much are one person: the surer one is kept; 0 disables
     "lost_track_buffer_s": 1.0,          # how long a lost track waits for its player to reappear
     "track_activation_threshold": 0.5,   # detection confidence needed to start a track
     "high_conf_det_threshold": 0.5,      # split between first- and second-stage association
@@ -47,6 +53,8 @@ TRACKER_DEFAULTS = {
     "minimum_consecutive_frames": 2,
     "stitch_max_gap_s": 2.0,             # 0 disables stitching
     "stitch_max_dist": 1.5,              # in box heights, between the end of one fragment and the start of the next
+    "jump_box_heights": 0.35,            # a box that moves further than this (plus running speed) between frames is someone else; 0 disables
+    "look_change": 0.42,                 # fragments whose clothing differs by more than this (0..1) are never stitched; 0 disables
     "max_players": 4,                    # at most N tracks at any moment, longest first; null keeps all
     "court_margin_side_m": 1.5,          # with a calibration: how far outside the sidelines a player may stand
     "court_margin_end_m": 3.5,           # ... and behind the baselines (deep returns and serves)
@@ -111,15 +119,68 @@ def run_bytetrack(detections: Detections, fps: float, params: dict) -> Tracks:
     return dict(tracks)
 
 
-def stitch_tracks(tracks: Tracks, fps: float, max_gap_s: float, max_dist: float) -> Tracks:
+RUN_HEIGHTS_PER_S = 4.0      # a sprinting player covers about this many of their own box heights per second
+
+
+def _cut(tracks: Tracks, cuts: dict[int, list[int]]) -> Tracks:
+    """Split tracks at row indices (each cut starts a new track). The first piece keeps the track's id."""
+    out: Tracks = {}
+    fresh = max(tracks, default=0) + 1
+    for tid, rows in tracks.items():
+        edges = [0, *sorted(cuts.get(tid, [])), len(rows)]
+        for k, (a, b) in enumerate(zip(edges, edges[1:])):
+            if b <= a:
+                continue
+            if k == 0:
+                out[tid] = rows[a:b]
+            else:
+                out[fresh] = rows[a:b]
+                fresh += 1
+    return out
+
+
+def split_jumps(tracks: Tracks, fps: float, limit: float) -> Tracks:
+    """Cut a track where its box moves further than a person can run: the tracker swapped to someone else.
+
+    The top of the box is used for the vertical move, since the net and other players often hide the feet."""
+    if limit <= 0:
+        return tracks
+    cuts: dict[int, list[int]] = defaultdict(list)
+    for tid, rows in tracks.items():
+        for i in range(1, len(rows)):
+            (f0, a), (f1, b) = rows[i - 1], rows[i]
+            h = max(1.0, min(a[3] - a[1], b[3] - b[1]))
+            allowed = (limit + RUN_HEIGHTS_PER_S * (f1 - f0) / fps) * h
+            if abs((a[0] + a[2]) - (b[0] + b[2])) / 2 > allowed or abs(a[1] - b[1]) > allowed:
+                cuts[tid].append(i)
+    return _cut(tracks, cuts)
+
+
+def track_looks(rows: list[tuple[int, Box]], looks: Looks) -> list[tuple[int, np.ndarray]]:
+    """(row index, clothing description) for the rows of a track that were described."""
+    out = []
+    for i, (frame, box) in enumerate(rows):
+        best = max(looks.get(frame, []), key=lambda d: metrics.iou(d[0], box), default=None)
+        if best is not None and metrics.iou(best[0], box) >= 0.8:
+            out.append((i, best[1]))
+    return out
+
+
+def stitch_tracks(tracks: Tracks, fps: float, max_gap_s: float, max_dist: float, looks: Looks | None = None,
+                  look_change: float = 0.0) -> Tracks:
     """Join fragments: a track that starts within `max_gap_s` after another ended, no further than
-    `max_dist` box heights away, continues that identity. Joined tracks never overlap in time."""
+    `max_dist` box heights away, continues that identity. Joined tracks never overlap in time.
+    With `looks`, two fragments whose clothing differs by more than `look_change` are never joined."""
     if max_gap_s <= 0 or len(tracks) < 2:
         return {k: list(v) for k, v in tracks.items()}
     max_gap = max_gap_s * fps
 
     def centre(b: Box) -> np.ndarray:
         return np.array([(b[0] + b[2]) / 2, (b[1] + b[3]) / 2])
+
+    def look(rows: list[tuple[int, Box]], last: bool) -> np.ndarray | None:
+        seen = [v for _, v in track_looks(rows[-150:] if last else rows[:150], looks)] if looks else []
+        return np.mean(seen, axis=0) if seen else None
 
     merged: dict[int, list[tuple[int, Box]]] = {}
     for tid in sorted(tracks, key=lambda t: (tracks[t][0][0], t)):
@@ -134,6 +195,10 @@ def stitch_tracks(tracks: Tracks, fps: float, max_gap_s: float, max_dist: float)
             height = ((last_box[3] - last_box[1]) + (first_box[3] - first_box[1])) / 2
             d = float(np.linalg.norm(centre(first_box) - centre(last_box))) / max(height, 1e-6)
             if d <= max_dist and d < best_d:
+                if looks and look_change > 0:
+                    before, after = look(mrows, True), look(rows, False)
+                    if before is not None and after is not None and player_identity.distance(before, after) > look_change:
+                        continue
                 best, best_d = mid, d
         if best is None:
             merged[tid] = list(rows)
@@ -142,22 +207,40 @@ def stitch_tracks(tracks: Tracks, fps: float, max_gap_s: float, max_dist: float)
     return merged
 
 
-def keep_longest(tracks: Tracks, n: int | None) -> Tracks:
-    """Keep tracks longest first, skipping any that would put more than `n` tracks in one frame.
+def bystanders(tracks: Tracks, homography: np.ndarray, fps: float, outside_m: float = 0.25, still_m: float = 0.8,
+               min_s: float = 2.0) -> set[int]:
+    """Tracks of someone (or something, such as a net post) that stays put just outside a sideline."""
+    out = set()
+    for tid, rows in tracks.items():
+        if len(rows) < min_s * fps:
+            continue
+        feet = np.array([[(b[0] + b[2]) / 2, b[3]] for _, b in rows], dtype=np.float64)
+        xy = court.image_to_court(homography, feet)
+        x, y = xy[:, 0], xy[:, 1]
+        spread = max(np.ptp(np.percentile(x, [10, 90])), np.ptp(np.percentile(y, [10, 90])))
+        if abs(float(np.median(x))) > court.COURT_WIDTH_M / 2 + outside_m and spread < still_m:
+            out.add(tid)
+    return out
 
-    Over a short clip this keeps the n longest tracks. Over a long video it also keeps the later
-    tracks of each player, which begin after their earlier tracks ended."""
+
+def keep_longest(tracks: Tracks, n: int | None, last: set[int] | None = None, min_rows: int = 3) -> Tracks:
+    """At most `n` tracks in any frame, longest first; tracks in `last` only fill places nobody else wants.
+
+    A track that meets `n` longer ones loses the frames where they overlap and keeps the rest: one
+    crowded frame must not erase a player. What is left of a track under `min_rows` frames is dropped."""
     if not n or len(tracks) <= n:
         return tracks
+    last = last or set()
     active: dict[int, int] = defaultdict(int)   # frame -> tracks kept that cover it
-    keep = []
-    for tid in sorted(tracks, key=lambda t: (-len(tracks[t]), t)):
-        frames = {f for f, _ in tracks[tid]}
-        if all(active[f] < n for f in frames):
-            keep.append(tid)
-            for f in frames:
-                active[f] += 1
-    return {t: tracks[t] for t in sorted(keep)}
+    keep: Tracks = {}
+    for tid in sorted(tracks, key=lambda t: (t in last, -len(tracks[t]), t)):
+        rows = [r for r in tracks[tid] if active[r[0]] < n]
+        if len(rows) < len(tracks[tid]) and len(rows) < min_rows:
+            continue
+        keep[tid] = rows
+        for f in {f for f, _ in rows}:
+            active[f] += 1
+    return {t: keep[t] for t in sorted(keep)}
 
 
 def on_court(boxes: np.ndarray, homography: np.ndarray, side_m: float, end_m: float) -> np.ndarray:
@@ -198,12 +281,34 @@ def court_filter(detections: Detections, homography: np.ndarray, params: dict) -
     return kept, dropped
 
 
-def track_clip(detections: Detections, fps: float, params: dict, homography: np.ndarray | None = None) -> Tracks:
+def drop_duplicates(detections: Detections, iou: float) -> Detections:
+    """One box per person. The detector has no such step of its own, and a second box on one player would
+    start a second track and take one of the places meant for the others."""
+    if iou <= 0:
+        return detections
+    out: Detections = []
+    for rows in detections:
+        kept: list[tuple[Box, float]] = []
+        for box, score in sorted(rows, key=lambda r: -r[1]):
+            if all(metrics.iou(box, other) < iou for other, _ in kept):
+                kept.append((box, score))
+        out.append(kept)
+    return out
+
+
+def track_clip(detections: Detections, fps: float, params: dict, homography: np.ndarray | None = None,
+               looks: Looks | None = None) -> Tracks:
+    """Detections -> player tracks. `looks` (clothing on some frames) lets it notice a change of person."""
     if homography is not None:
         detections, _ = court_filter(detections, homography, params)
+    params = {**TRACKER_DEFAULTS, **params}
+    looks = looks or {}
+    detections = drop_duplicates(detections, params["duplicate_iou"])
     tracks = run_bytetrack(detections, fps, params)
-    tracks = stitch_tracks(tracks, fps, params["stitch_max_gap_s"], params["stitch_max_dist"])
-    return keep_longest(tracks, params["max_players"])
+    tracks = split_jumps(tracks, fps, params["jump_box_heights"])
+    tracks = stitch_tracks(tracks, fps, params["stitch_max_gap_s"], params["stitch_max_dist"], looks, params["look_change"])
+    aside = bystanders(tracks, homography, fps) if homography is not None else set()
+    return keep_longest(tracks, params["max_players"], aside)
 
 
 # ---------- scoring ----------

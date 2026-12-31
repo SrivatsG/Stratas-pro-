@@ -111,7 +111,7 @@ def create_match(workspace_id: str, body: schemas.MatchCreate, user: User = Depe
     membership(db, user, workspace_id, "edit")
     if not body.rights_confirmed:
         raise HTTPException(422, "Confirm that you have permission to upload and process this footage before creating the match.")
-    match = Match(workspace_id=workspace_id, event=body.event, date=body.date, format=body.format, camera_profile=body.camera_profile,
+    match = Match(workspace_id=workspace_id, event=body.event, date=body.date, format=body.format, camera_profile=body.camera_profile, view=body.view,
                   court=body.court, score=[g.model_dump() for g in body.score] if body.score else None, rights_status="authorised",
                   rights_confirmed_by=user.id, rights_confirmed_at=utcnow(), created_by=user.id, status="draft")
     db.add(match)
@@ -119,7 +119,8 @@ def create_match(workspace_id: str, body: schemas.MatchCreate, user: User = Depe
     for team, entries in (("us", body.team_us), ("them", body.team_them)):
         for position, entry in enumerate(entries):
             player = _resolve_player(db, workspace_id, entry, team)
-            db.add(MatchPlayer(match_id=match.id, team=team, position=position, player_id=player.id, name=player.name))
+            db.add(MatchPlayer(match_id=match.id, team=team, position=position, player_id=player.id, name=player.name,
+                               in_view=entry.in_view or body.view == "full"))
     audit(db, workspace_id=workspace_id, actor_id=user.id, action="match.created", object_type="match", object_id=match.id, match_id=match.id,
           detail={"rights_acknowledged": RIGHTS_TEXT, "camera_profile": body.camera_profile})
     db.commit()
@@ -149,6 +150,20 @@ def update_match(match_id: str, body: schemas.MatchUpdate, user: User = Depends(
     if changes.get("camera_profile"):
         note("camera_profile", match.camera_profile, changes["camera_profile"])
         match.camera_profile = changes["camera_profile"]
+    if body.view is not None:
+        note("view", match.view, body.view)
+        match.view = body.view
+    if body.players_in_view is not None:
+        wanted = set(body.players_in_view)
+        if not wanted <= {p.id for p in match.players}:
+            raise HTTPException(422, "That player is not in this match")
+        names = [p.name for p in match.players if p.in_view]
+        for p in match.players:
+            p.in_view = p.id in wanted
+        note("players_in_view", names, [p.name for p in match.players if p.in_view])
+    if body.camera_still is not None:
+        note("camera_still", match.camera_still, body.camera_still)
+        match.camera_still = body.camera_still
     if "score" in changes:
         new_score = [g.model_dump() for g in body.score] if body.score else None
         note("score", match.score, new_score)
@@ -170,6 +185,8 @@ def update_match(match_id: str, body: schemas.MatchUpdate, user: User = Depends(
         match.updated_at = utcnow()
         audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="match.updated", object_type="match", object_id=match.id,
               match_id=match.id, detail={"changed": changed})
+    if changed.keys() & {"view", "players_in_view", "camera_still"}:
+        analytics.recompute(db, match)        # which positions count has changed
     db.commit()
     db.refresh(match)
     return _detail(db, match)
@@ -236,7 +253,7 @@ async def receive_upload(asset_id: str, request: Request, expires: int, sig: str
         if asset is None or asset.status != "pending":
             raise HTTPException(409, "This upload has already been completed or was cancelled")
         key = asset.storage_key
-    path = storage.path(key)
+    path = storage.writable(key)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".part")
     total = 0

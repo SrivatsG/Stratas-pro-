@@ -56,6 +56,8 @@ export default function ReportPage() {
             <li><b>{v.sample.rallies}</b> rallies ({v.sample.rallies_with_winner} with a recorded winner)</li>
             <li><b>{v.sample.shots}</b> shots: {v.sample.shots_verified} verified or corrected by a person, {v.sample.shots_model} unverified model candidates</li>
             <li><b>{v.shot_distribution.all.unknown_share ?? 0}%</b> of shots could not be classified from this footage</li>
+            {match.view === "one_side" && <li>One-sided footage: only {[...match.players.us, ...match.players.them].filter((p) => p.in_view).map((p) => p.name).join(", ")} were in view. Values for the other players are missing, not zero.</li>}
+            {match.camera_unsteady && <li>The camera moved during the recording, so court positions were not used.</li>}
             <li>Court calibration: <b>{v.quality.calibration}</b> · players tracked: <b>{v.quality.players_tracked}</b> · shots located on court: <b>{v.sample.shots_located}</b></li>
             {v.quality.needs_review > 0 && <li><b>{v.quality.needs_review}</b> items are still waiting for review</li>}
           </ul>

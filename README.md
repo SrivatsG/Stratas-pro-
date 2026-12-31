@@ -1,4 +1,4 @@
-# pickleballIQ — Pickleball Intelligence Platform
+# Stratas Pro — Pickleball Intelligence Platform
 
 A coach-first, post-match analysis platform for pickleball. It turns authorised match video into a structured, reviewable record of a match — players, positions, rallies, shot events, court zones and outcomes — and from that into tactical findings, scouting reports and athlete development data.
 
@@ -96,7 +96,7 @@ apps/
   web/                  Next.js app: landing page, sign-in, dashboard
     app/                routes and styles
     components/         charts, session, review workspace (video, rallies, calibration, setup)
-    lib/                api.ts (API client and types), rally.ts and sample-data.ts (landing page only)
+    lib/                api.ts (API client and types), strata.ts (landing page only)
     e2e/                browser tests and the walkthrough recorder
   api/                  FastAPI service (pbapi)
     pbapi/routers/      auth, workspaces, matches and uploads, review edits, metrics / insights / reports

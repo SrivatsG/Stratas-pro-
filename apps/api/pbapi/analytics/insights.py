@@ -90,7 +90,7 @@ def generate(data: MatchData, facts: list[RallyFacts]) -> list[dict]:
         wa, na, wb, nb = got
         out.append(_insight(
             "kitchen_outcome", "kitchen_established",
-            f"In rallies where both of our players reached the kitchen line within the first five shots we won {_pct(wa, na)}% "
+            f"In rallies where {'our player' if data.singles else 'both of our players'} reached the kitchen line within the first five shots we won {_pct(wa, na)}% "
             f"({wa} of {na}); in rallies where they did not, {_pct(wb, nb)}% ({wb} of {nb}).",
             yes + no, [f for f in (no if wa / na > wb / nb else yes) if f.rally.winner == "them"],
             _level((wa, na), (wb, nb), positional_cap),

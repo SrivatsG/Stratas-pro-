@@ -23,6 +23,9 @@ x-app-env: &app-env
   PB_CORS_ORIGINS: ${PB_CORS_ORIGINS:-http://localhost:3000}
   PB_INLINE_WORKER: "0"
   PB_ALLOW_SIGNUP: ${PB_ALLOW_SIGNUP:-1}
+  PB_WEB_URL: ${PB_WEB_URL:-}
+  PB_GOOGLE_CLIENT_ID: ${PB_GOOGLE_CLIENT_ID:-}
+  PB_GOOGLE_CLIENT_SECRET: ${PB_GOOGLE_CLIENT_SECRET:-}
   PB_MODELS_FILE: ${PB_MODELS_FILE:-}
 
 # Applied to the app containers: no privilege escalation, no Linux capabilities, a process cap.

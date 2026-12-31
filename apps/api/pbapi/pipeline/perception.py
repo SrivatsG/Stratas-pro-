@@ -13,6 +13,8 @@ their own. It returns a plain dict:
     events       [{"timestamp_ms", "shot_class", "actor_track_id", "confidence", "image_xy", "model_version"}]
     files        {artifact name: local path}
     device       "cuda" | "cpu";  gpu_seconds: float
+
+`window` (start_ms, end_ms) limits the work to that part of the file; every time returned is a time in the file.
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ STAGES = ("calibration", "players", "ball", "rallies", "shots")
 
 class Perception(Protocol):
     def __call__(self, video_path: Path, *, models_file: Path | None, homography: list | None, out_dir: Path, device: str,
-                 progress: Callable[[str, float], None]) -> dict: ...
+                 progress: Callable[[str, float], None], max_players: int | None = None,
+                 window: tuple[int, int | None] | None = None) -> dict: ...
 
 
 def skipped(detail: str) -> dict:
@@ -34,11 +37,12 @@ def skipped(detail: str) -> dict:
 
 
 def default_perception(video_path: Path, *, models_file: Path | None, homography: list | None, out_dir: Path, device: str,
-                       progress: Callable[[str, float], None]) -> dict:
+                       progress: Callable[[str, float], None], max_players: int | None = None,
+                       window: tuple[int, int | None] | None = None) -> dict:
     try:
         from pbml import inference
     except ImportError as exc:
         return skipped(f"The ML runtime is not installed on this worker ({exc.name or exc}). "
                        'Install it with: pip install -e "ml[train]"')
     return inference.run_video(video_path, models_file=models_file, homography=homography, out_dir=out_dir, device=device,
-                               progress=progress)
+                               progress=progress, max_players=max_players, window=window)

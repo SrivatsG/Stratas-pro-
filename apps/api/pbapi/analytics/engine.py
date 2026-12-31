@@ -74,6 +74,9 @@ class MatchData:
     calibration_quality: str = "none"
     track_coverage: float | None = None
     duration_ms: int | None = None
+    singles: bool = False
+    camera_moved: bool = False            # positions are left out: the marked court fits one frame only
+    teams_out_of_view: set[str] = field(default_factory=set)   # one-sided footage: a team the camera never sees
 
 
 # ---------- helpers ----------
@@ -185,7 +188,7 @@ def build_facts(data: MatchData, c: dict) -> list[RallyFacts]:
         kitchen: dict[str, bool | None] = {}
         for team in TEAMS:
             ids = partners.get(team, [])
-            if len(ids) < 2 or not shots:
+            if len(ids) < (1 if data.singles else 2) or not shots:
                 kitchen[team] = None
                 continue
             judged, established = False, False
@@ -377,8 +380,13 @@ def compute(data: MatchData) -> tuple[dict, list[RallyFacts]]:
 
     by_team = {t: [s for s in in_rally if team_of.get(s.player_id or "") == t] for t in TEAMS}
     rallies_with_shots = sum(1 for f in facts if f.shots)
+    # Rally shots (not serve or return) whose class nobody knows: when most are unknown, a dink count of 0 means "not typed", not "no dinks".
+    play = [s for s in in_rally if s.shot_class not in ("serve", "return")]
+    untyped = bool(play) and sum(1 for s in play if s.shot_class == "unknown") > len(play) / 2
     dinks = {t: {"value": round(sum(1 for s in by_team[t] if s.shot_class == "dink") / rallies_with_shots, 1) if rallies_with_shots else None,
-                 "n": rallies_with_shots, "insufficient": rallies_with_shots < c["min_sample"]} for t in TEAMS}
+                 "n": rallies_with_shots, "insufficient": rallies_with_shots < c["min_sample"] or untyped} for t in TEAMS}
+    for t in data.teams_out_of_view:      # nobody saw them hit: not "no dinks"
+        dinks[t] = {"value": None, "n": 0, "insufficient": True}
     rates = _team_rates(facts, c)
 
     by_length = {}
@@ -411,7 +419,7 @@ def compute(data: MatchData) -> tuple[dict, list[RallyFacts]]:
             "rallies_edited": sum(1 for f in facts if f.rally.provenance in VERIFIED),
         },
         "quality": {
-            "calibration": data.calibration_quality, "track_coverage": data.track_coverage,
+            "calibration": data.calibration_quality, "camera_moved": data.camera_moved, "track_coverage": data.track_coverage,
             "players_tracked": sum(1 for p in data.players if p.id in data.positions and len(data.positions[p.id]) > 0),
             "needs_review": sum(1 for s in in_rally if s.annotation_status == "needs_review")
             + sum(1 for f in facts if f.rally.annotation_status == "needs_review"),

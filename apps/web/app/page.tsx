@@ -1,117 +1,75 @@
 import Link from "next/link";
-import MatchScroll from "@/components/MatchScroll";
-import Reveal from "@/components/Reveal";
-import { HeadToHead, PointFlow, Radar, ZoneMap } from "@/components/charts";
-import { AIX_DIMENSIONS, SHOT_CLASSES, headToHead, match, rallyFlow, roster, zones } from "@/lib/sample-data";
+import { BRAND, Wordmark } from "@/components/Brand";
+import StrataScene from "@/components/StrataScene";
 import "./landing.css";
 
-const pathway = ["Identify", "Assess", "Develop", "Measure", "Represent", "Commercialise"];
-const shortAix = ["Competitive", "Technical", "Tactical", "Physical", "Velocity", "Resilience", "Availability", "Dev. window", "International", "Commercial"];
+// Positions run along the swoosh path below (viewBox 1200 x 420).
+const PATHWAY = [
+  { name: "Identify", text: "Spot the player", x: 70, y: 332 },
+  { name: "Assess", text: "Watch real matches", x: 262, y: 338, pro: true },
+  { name: "Develop", text: "Train what the video shows", x: 470, y: 306, pro: true },
+  { name: "Measure", text: "Check it changed", x: 690, y: 240, pro: true },
+  { name: "Represent", text: "Make the case with evidence", x: 905, y: 150 },
+  { name: "Commercialise", text: "Build the career", x: 1056, y: 82 },
+];
 
-function Tape({ tone, reverse }: { tone: "lime" | "ivory"; reverse?: boolean }) {
-  const words = SHOT_CLASSES.map((c) => c.toUpperCase());
-  return (
-    <div className={`tape ${tone}`} aria-hidden="true">
-      <div className={`tape-track ${reverse ? "rev" : ""}`}>
-        {[0, 1].map((k) => (
-          <span key={k}>{words.map((w) => <span key={w} className={w === "UNKNOWN" ? "o" : ""}>{w}<i>✦</i></span>)}</span>
-        ))}
-      </div>
-    </div>
-  );
-}
+const PROMISES = [
+  ["It won’t play referee", "No automatic fault calls, and no promises about ball speed or spin."],
+  ["It won’t guess", "When it isn’t sure, it says “unknown” and asks you to look."],
+  ["It won’t overrule you", "Correct anything. Your change and the original are both kept."],
+  ["It won’t use borrowed footage", "You confirm you have the right to use a video before it uploads."],
+];
 
 export default function Landing() {
-  const athlete = roster[2];
   return (
-    <main className="lp">
-      <Reveal />
+    <div className="lp">
       <header className="lp-nav">
-        <Link href="/" className="wordmark" aria-label="pickleballIQ home"><span className="mark" aria-hidden="true" />pickleball<b>IQ</b></Link>
+        <Link href="/" className="wordmark" aria-label={`${BRAND.full} home`}><Wordmark /></Link>
         <nav aria-label="Sections">
-          <a href="#top">Rally</a>
-          <a href="#match">Match</a>
+          <a href="#layers">Layers</a>
           <a href="#athletes">Athletes</a>
         </nav>
-        <Link href="/dashboard" className="btn small primary">Dashboard <span className="arrow">→</span></Link>
+        <Link href="/dashboard" className="sbtn solid small"><span>Dashboard</span></Link>
       </header>
 
-      <div id="top"><MatchScroll /></div>
+      <main>
+        <StrataScene />
 
-      <section className="tapes" aria-label="Shot classes, unknown included">
-        <Tape tone="lime" />
-        <Tape tone="ivory" reverse />
-      </section>
-
-      <section className="lp-section match" id="match">
-        <header className="ed-head" data-reveal>
-          <p className="kicker mono">{match.event} · {match.date} · sample data</p>
-          <h2 className="display">Jensen / Rivera<br /><span className="def say">def.</span> Chen / Park</h2>
-          <p className="ed-score mono">{match.games.map((g) => `${g.us}–${g.them}`).join("   ")}</p>
-        </header>
-
-        <div className="ed-grid">
-          <figure className="ed-flow" data-reveal>
-            <figcaption className="ed-cap"><span className="mono">Rally margin</span><span className="say">Never trailed. Not once in {match.rallies} rallies.</span></figcaption>
-            <PointFlow flow={rallyFlow} games={match.games} />
-          </figure>
-          <div className="ed-h2h" data-reveal style={{ ["--d" as string]: "120ms" }}>
-            <p className="ed-cap"><span className="mono">Match stats</span><span className="say">The kitchen decided it.</span></p>
-            <HeadToHead rows={headToHead} us={match.title.us} them={match.title.them} />
+        <section className="lp-section athletes" id="athletes">
+          <div className="lp-head">
+            <h2>From first match to full career</h2>
+            <p>{BRAND.owner} looks after the athlete. {BRAND.full} keeps the match evidence behind the middle of that journey.</p>
           </div>
-          <div className="ed-zones" data-reveal>
-            <p className="ed-cap"><span className="mono">Where they hit from</span><span className="say">Won rallies lived at the line; lost ones drifted back.</span></p>
-            <div className="zone-pair">
-              <ZoneMap shares={zones.won} n={zones.n.won} caption="Rallies won" />
-              <ZoneMap shares={zones.lost} n={zones.n.lost} caption="Rallies lost" />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="lp-section athletes" id="athletes">
-        <header className="ed-head" data-reveal>
-          <p className="kicker mono">Athlete Intelligence Index · sample</p>
-          <h2 className="display">{athlete.name}</h2>
-          <p className="ed-score mono">{athlete.tier} · {athlete.matches} tracked matches</p>
-        </header>
-        <div className="aix" data-reveal>
-          <div className="aix-chart"><Radar values={athlete.aix} labels={shortAix} highlight={AIX_DIMENSIONS.map((d) => d.video)} size={440} /></div>
-          <div className="aix-side">
-            <p className="say big">Four of ten dimensions are measured straight off match video. The rest come from coaches, tests and results — and every change needs evidence.</p>
-            <ul className="aix-legend">
-              <li><i className="sw lime" /> Fed by match video</li>
-              <li><i className="sw ring" /> Assessed elsewhere</li>
-            </ul>
-            <ol className="pathway">
-              {pathway.map((p, i) => <li key={p} className={i === 3 ? "here" : ""}><span className="mono">{String(i + 1).padStart(2, "0")}</span>{p}</li>)}
+          <div className="pathway">
+            <svg viewBox="0 0 1200 420" aria-hidden="true">
+              <defs><linearGradient id="swoosh"><stop offset="0" stopColor="#c6f411" /><stop offset=".55" stopColor="#14dcd2" /><stop offset="1" stopColor="#0aa7a6" /></linearGradient></defs>
+              <path fill="url(#swoosh)" d="M10 318C190 372 420 340 640 262C830 194 1000 110 1196 -8C1010 130 850 216 664 286C430 372 180 392 10 318Z" />
+            </svg>
+            <ol>
+              {PATHWAY.map((s) => (
+                <li key={s.name} className={s.pro ? "pro" : undefined} style={{ ["--x" as string]: `${s.x / 12}%`, ["--y" as string]: `${s.y / 4.2}%` }}>
+                  <b>{s.name}</b><span>{s.text}</span>
+                </li>
+              ))}
             </ol>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section className="principles">
-        {[
-          ["Not a referee.", "No automated fault calls. No promised speed or spin."],
-          ["Unknown is an answer.", "Low confidence stays visible instead of becoming a guess."],
-          ["Coach in control.", "Correct, reject, annotate. Every change is traceable."],
-          ["Rights first.", "Only footage you are authorised to process."],
-        ].map(([t, d], i) => (
-          <div key={t} data-reveal style={{ ["--d" as string]: `${i * 80}ms` }}>
-            <span className="mono">{String(i + 1).padStart(2, "0")}</span>
-            <h3 className="display">{t}</h3>
-            <p>{d}</p>
-          </div>
-        ))}
-      </section>
+        <section className="wont" aria-labelledby="wont-title">
+          <h2 id="wont-title">What it won’t do</h2>
+          <dl>
+            {PROMISES.map(([t, d]) => <div key={t}><dt>{t}</dt><dd>{d}</dd></div>)}
+          </dl>
+        </section>
 
-      <footer className="lp-footer">
-        <div className="footer-cta" data-reveal>
-          <Link href="/dashboard" className="btn primary">Open the dashboard <span className="arrow">→</span></Link>
-          <Link href="/dashboard/matches" className="btn">Match library</Link>
-        </div>
-        <p className="giant display" aria-hidden="true">pickleball<span>IQ</span></p>
-      </footer>
-    </main>
+        <section className="closing">
+          {/* eslint-disable-next-line @next/next/no-img-element -- small static file; the CSP allows it as is */}
+          <img src="/stratas-logo.webp" width={734} height={410} alt={BRAND.owner} loading="lazy" />
+          <h2>Bring a match</h2>
+          <Link href="/dashboard" className="sbtn solid big"><span>Open the dashboard</span></Link>
+        </section>
+      </main>
+      <footer className="lp-foot"><span>{BRAND.full} by {BRAND.owner}</span></footer>
+    </div>
   );
 }

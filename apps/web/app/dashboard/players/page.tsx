@@ -11,7 +11,8 @@ import { useLoad } from "@/lib/useLoad";
 const TIERS = ["Tier 0 · Prospect", "Tier 1 · Emerging", "Tier 2 · Development", "Tier 3 · Professional", "Tier 4 · Elite"];
 
 function PlayerCard({ player }: { player: RosterPlayer }) {
-  const { data: profile } = useLoad<Profile>(`/players/${player.id}/profile`);
+  const [kind, setKind] = useState<Profile["kind"] | null>(null);      // null: whichever they play more
+  const { data: profile } = useLoad<Profile>(`/players/${player.id}/profile${kind ? `?kind=${kind}` : ""}`);
   const [open, setOpen] = useState(false);
   const trend = profile?.trend.map((t) => t.win_rate ?? 0) ?? [];
   const kitchen = profile?.zones ? Math.round(profile.zones.kitchenL + profile.zones.kitchenR) : null;
@@ -22,8 +23,15 @@ function PlayerCard({ player }: { player: RosterPlayer }) {
         <span className="chip">{player.tier !== null ? TIERS[player.tier] : "No tier set"}</span>
       </header>
       <h2 className="display">{player.name}</h2>
+      {profile && profile.kinds.singles > 0 && (
+        <div className="filters" role="group" aria-label={`${player.name}: singles or doubles`}>
+          {(["doubles", "singles"] as const).filter((k) => profile.kinds[k] > 0).map((k) => (
+            <button key={k} aria-pressed={profile.kind === k} onClick={() => setKind(k)}>{k === "singles" ? "Singles" : "Doubles"} {profile.kinds[k]}</button>
+          ))}
+        </div>
+      )}
       {!profile ? <p className="empty mono small">Loading profile…</p> : profile.insufficient ? (
-        <p className="insufficient mono">Insufficient evidence · {player.matches} match{player.matches === 1 ? "" : "es"} on record, none with enough reviewed rallies to combine</p>
+        <p className="insufficient mono">Insufficient evidence · {profile.matches.length} match{profile.matches.length === 1 ? "" : "es"} on record, none with enough reviewed rallies to combine</p>
       ) : (
         <>
           <div className="person-stats mono">
@@ -92,7 +100,7 @@ export default function Players() {
       {error && <p className="form-error" role="alert">{error}</p>}
       {data && own.length === 0 && <p className="empty">No players yet. Players are added automatically when you create a match, or add one here.</p>}
       <section className="people">{own.map((p) => <PlayerCard key={p.id} player={p} />)}</section>
-      <p className="dim small legend-line">Profiles combine only matches computed with the current metric definitions and at least 10 recorded rallies. Every number is a count from reviewed or candidate events; nothing here is a rating.</p>
+      <p className="dim small legend-line">Profiles combine only matches computed with the current metric definitions and at least 10 recorded rallies. Singles and doubles are kept apart. Every number is a count from reviewed or candidate events; nothing here is a rating.</p>
     </div>
   );
 }

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .models import CAMERA_PROFILES, FORMATS, ROLES, SHOT_CLASSES
+from .models import CAMERA_PROFILES, FORMATS, ROLES, SHOT_CLASSES, VIEWS
 
 Millis = Annotated[int, Field(ge=0)]
 Name = Annotated[str, Field(min_length=1, max_length=200)]
@@ -85,6 +85,7 @@ class PlayerUpdate(Body):
 class TeamPlayer(Body):
     name: Name
     player_id: str | None = None      # roster id; when missing the player is matched by name or created
+    in_view: bool = True              # one-sided footage: whether the camera sees this player
 
 
 class GameScore(Body):
@@ -97,6 +98,7 @@ class MatchCreate(Body):
     date: str | None = None
     format: Literal[FORMATS] = "doubles"  # type: ignore[valid-type]
     camera_profile: Literal[CAMERA_PROFILES] = "fixed_elevated"  # type: ignore[valid-type]
+    view: Literal[VIEWS] = "full"  # type: ignore[valid-type]
     court: str | None = Field(default=None, max_length=100)
     team_us: list[TeamPlayer] = Field(min_length=1, max_length=2)
     team_them: list[TeamPlayer] = Field(min_length=1, max_length=2)
@@ -115,6 +117,8 @@ class MatchCreate(Body):
         need = 1 if self.format == "singles" else 2
         if len(self.team_us) != need or len(self.team_them) != need:
             raise ValueError(f"{self.format.replace('_', ' ')} needs {need} player{'s' if need > 1 else ''} per team")
+        if self.view == "one_side" and not any(p.in_view for p in self.team_us + self.team_them):
+            raise ValueError("choose at least one player the camera can see")
         return self
 
 
@@ -122,6 +126,9 @@ class MatchUpdate(Body):
     event: str | None = Field(default=None, max_length=200)
     date: str | None = None
     camera_profile: Literal[CAMERA_PROFILES] | None = None  # type: ignore[valid-type]
+    view: Literal[VIEWS] | None = None  # type: ignore[valid-type]
+    players_in_view: list[str] | None = Field(default=None, min_length=1, max_length=4)   # match player ids
+    camera_still: bool | None = None  # "the camera did not move", when the check got it wrong
     court: str | None = Field(default=None, max_length=100)
     team_us: list[TeamPlayer] | None = Field(default=None, min_length=1, max_length=2)
     team_them: list[TeamPlayer] | None = Field(default=None, min_length=1, max_length=2)
@@ -134,6 +141,21 @@ class MatchUpdate(Body):
         if v is not None and not _DATE.match(v):
             raise ValueError("date must be YYYY-MM-DD")
         return v
+
+
+class GroupCreate(Body):
+    name: Name
+    match_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class GroupUpdate(Body):
+    name: Name | None = None
+    match_ids: list[str] | None = Field(default=None, min_length=1, max_length=200)     # the parts, in order
+
+
+class GroupNamePlayer(Body):
+    current: Name                     # what the player is called now, in every part of the match
+    name: Name                        # their real name; matched to the roster, or added to it
 
 
 class UploadRequest(Body):

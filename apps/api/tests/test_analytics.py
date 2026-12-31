@@ -215,3 +215,16 @@ def test_simulated_match_totals_are_consistent(app, coach, sim_match):
         assert sum(values["contact_zones"][team]["all"]["counts"].values()) == values["contact_zones"][team]["all"]["n_contacts"]
     assert values["quality"]["calibration"] == "good" and values["quality"]["players_tracked"] == 4
     assert sum(p["shots"] for p in values["players"]) == values["sample"]["shots_with_hitter"]
+
+
+def test_dink_count_is_insufficient_when_rally_shots_are_untyped():
+    """Serve and return typed, the rest unknown (no shot model yet): 0 dinks must not read as 'no dinks were played'."""
+    rallies, shots = [], []
+    for i in range(12):
+        r, s = _rally(i, "us", ["serve", "return", "unknown", "unknown", "unknown"], ["a", "c", None, None, None])
+        rallies.append(r)
+        shots += s
+    values, _ = compute(MatchData(players=PLAYERS, rallies=rallies, shots=shots))
+    assert values["dinks_per_rally"]["us"]["value"] == 0 and values["dinks_per_rally"]["us"]["insufficient"] is True
+    row = next(r for r in values["head_to_head"] if r["id"] == "dinks_per_rally")
+    assert row["insufficient"] is True

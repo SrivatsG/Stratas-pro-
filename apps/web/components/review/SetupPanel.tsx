@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import CameraView from "@/components/review/CameraView";
 import CalibrationEditor from "@/components/review/CalibrationEditor";
 import WhoIsWho from "@/components/review/WhoIsWho";
 import { uploadVideo } from "@/components/NewMatchDialog";
@@ -51,9 +52,11 @@ export default function SetupPanel({ match, videoUrl, playhead, calibration, lan
     <div className="db-grid setup">
       {error && <p className="form-error span-12" role="alert">{error}</p>}
 
+      <CameraView match={match} canEdit={canEdit} busy={busy} act={act} />
+
       <article className="panel span-12">
-        <header><p className="eyebrow">1 · Court calibration</p><span className="chip">{calibration ? `${calibration.quality} · ${calibration.source}` : "not calibrated"}</span></header>
-        <CalibrationEditor key={calibration?.id ?? "none"} matchId={match.id} videoUrl={videoUrl} playhead={playhead} calibration={calibration} landmarks={landmarks}
+        <header><p className="eyebrow">1 · Court calibration{match.camera_unsteady ? " · not needed, the camera moves" : ""}</p><span className="chip">{calibration ? `${calibration.quality} · ${calibration.source}` : "not calibrated"}</span></header>
+        <CalibrationEditor key={match.id} oneSide={match.view === "one_side"} matchId={match.id} videoUrl={videoUrl} playhead={playhead} calibration={calibration} landmarks={landmarks}
           canEdit={canEdit} onSaved={() => onChanged()} />
       </article>
 
@@ -117,12 +120,12 @@ export default function SetupPanel({ match, videoUrl, playhead, calibration, lan
         {isOwner && (
           <div className="danger-zone">
             <p className="eyebrow">Delete</p>
-            <p className="dim small">Deletes the video, tracks, rallies, shots, corrections, metrics and insights of this match. Only an audit entry remains. This cannot be undone.</p>
+            <p className="dim small">Deletes the {match.asset?.in_place ? "" : "video, "}tracks, rallies, shots, corrections, metrics and insights of this match. Only an audit entry remains. This cannot be undone.{match.asset?.in_place && ` The original video, ${match.asset.filename}, stays in your own folder.`}</p>
             <button className="btn small ghost danger" disabled={busy || match.status === "processing"} onClick={() => {
-              if (window.prompt("Type DELETE to permanently delete this match and its video.") !== "DELETE") return;
+              if (window.prompt(`Type DELETE to permanently delete this match${match.asset?.in_place ? "" : " and its video"}.`) !== "DELETE") return;
               setBusy(true);
               api.del(`/matches/${match.id}`, { confirm: "delete" }).then(() => router.replace("/dashboard/matches")).catch((e) => { setError((e as Error).message); setBusy(false); });
-            }}>Delete match and video</button>
+            }}>{match.asset?.in_place ? "Delete match" : "Delete match and video"}</button>
           </div>
         )}
       </article>

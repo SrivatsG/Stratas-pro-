@@ -32,7 +32,7 @@ export default function Momentum({ flow, score, onPick }: { flow: Flow; score: {
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Rally margin across ${pts.length} rallies; final margin ${sign(flow.final_margin)}`}>
         <defs>
           <pattern id="m-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <rect width="6" height="6" fill="rgba(246,242,232,0.08)" /><line x1="0" y1="0" x2="0" y2="6" stroke="rgba(246,242,232,0.55)" strokeWidth="1.5" />
+            <rect width="6" height="6" fill="rgba(20,220,210,0.10)" /><line x1="0" y1="0" x2="0" y2="6" stroke="rgba(20,220,210,0.75)" strokeWidth="1.5" />
           </pattern>
           <clipPath id="m-above"><rect x="0" y="0" width={W} height={y(0)} /></clipPath>
           <clipPath id="m-below"><rect x="0" y={y(0)} width={W} height={H} /></clipPath>
@@ -46,7 +46,7 @@ export default function Momentum({ flow, score, onPick }: { flow: Flow; score: {
             <text x={(x(g.s) + x(g.e)) / 2} y={pad.t - 12} textAnchor="middle" className="game-label">G{g.game}{score[g.game - 1] ? ` · ${score[g.game - 1].us}–${score[g.game - 1].them}` : ""}</text>
           </g>
         ))}
-        <path d={area} fill="rgba(212,255,58,0.16)" clipPath="url(#m-above)" />
+        <path d={area} fill="rgba(185,242,20,0.16)" clipPath="url(#m-above)" />
         <path d={area} fill="url(#m-hatch)" clipPath="url(#m-below)" />
         <path d={path} className="flow-line" />
         {pts.map((p, i) => (

@@ -288,3 +288,21 @@ def test_low_sample_match_is_excluded_from_profiles(coach):
     assert "only 1 rallies recorded" in profile["matches"][0]["flags"][0]
     other = Session(coach.client, "x@example.test")
     assert other.get(f"/players/{player['id']}/profile").status_code == 404
+
+
+def test_items_accepted_in_bulk_are_not_training_labels(coach, app):
+    """Bulk acceptance clears the queue (status verified) but keeps the machine's provenance: nobody watched those."""
+    from pbapi.models import Event
+
+    match = coach.new_match()
+    ids = [coach.post(f"/matches/{match['id']}/rallies", {"start_ms": s, "end_ms": s + 5000}).json()["id"] for s in (0, 10_000)]
+    for s in (0, 10_000):
+        coach.post(f"/matches/{match['id']}/events", {"timestamp_ms": s + 100, "shot_class": "serve"})
+    with app.state.session_factory() as db:
+        shot = db.query(Event).filter(Event.rally_id == ids[1]).one()
+        shot.provenance = "model_candidate"
+        db.commit()
+    coach.patch(f"/workspaces/{coach.ws}", {"training_opt_in": True})
+    out = coach.get(f"/matches/{match['id']}/labels").json()
+    assert [r["start_ms"] for r in out["rallies"]] == [0] and len(out["events"]) == 1
+    assert out["labelled_spans"] is not None

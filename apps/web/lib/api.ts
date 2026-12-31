@@ -14,7 +14,7 @@ export type User = { id: string; email: string; name: string };
 export type Workspace = { id: string; name: string; owner_id: string; retention_days: number | null; training_opt_in: boolean; role: "owner" | "coach" | "analyst" | "viewer" | null };
 export type Member = { user_id: string; name: string; email: string; role: string; since: string };
 export type RosterPlayer = { id: string; name: string; handedness: "R" | "L" | null; is_own: boolean; tier: number | null; notes: string | null; initials: string; matches: number };
-export type MatchPlayer = { id: string; player_id: string | null; name: string; position: number; initials: string };
+export type MatchPlayer = { id: string; player_id: string | null; name: string; position: number; initials: string; in_view: boolean };
 export type Stage = { status: "done" | "skipped" | "failed"; detail: string; warnings: string[] };
 export type Run = {
   id: string; status: string; stage: string | null; progress: number; retrying: boolean; attempts: number | null; error: string | null;
@@ -23,14 +23,25 @@ export type Run = {
   manifest?: { stages?: Record<string, Stage & { seconds?: number; model_version?: string | null }>; input?: Record<string, unknown>; [k: string]: unknown };
   config_hash?: string; input_sha256?: string;
 };
-export type Asset = { id: string; filename: string; size_bytes: number | null; sha256: string | null; duration_ms: number | null; fps: number | null; width: number | null; height: number | null; codec: string | null; status: string; warnings: string[] };
+export type Asset = { id: string; filename: string; size_bytes: number | null; sha256: string | null; duration_ms: number | null; fps: number | null; width: number | null; height: number | null; codec: string | null; status: string; warnings: string[]; /** read from the owner's own folder; deleting the match leaves the file there */ in_place: boolean };
 export type Match = {
   id: string; workspace_id: string; event: string | null; date: string | null; format: string; camera_profile: string; court: string | null;
+  view: "full" | "one_side"; camera_moved: boolean | null; camera_still: boolean; camera_unsteady: boolean;
   score: { us: number; them: number }[]; result: { us: number; them: number } | null;
   players: { us: MatchPlayer[]; them: MatchPlayer[] }; title: { us: string; them: string };
+  /** the part of the video that is this match (null = all of it), and the longer match this is one part of */
+  clip: { start_ms: number; end_ms: number | null } | null; group: { id: string; name: string; position: number } | null;
   status: MatchStatus; status_detail: string | null; is_sample: boolean; suppressed_metrics: string[];
   counts?: { rallies: number; shots: number; needs_review: number }; run?: Run | null; asset?: Asset | null;
   calibration?: { quality: string; source: string; mean_m: number | null; n_points: number } | null; tracks?: { total: number; assigned: number };
+};
+/** One match filmed in several parts. `player_id` is null for someone known only by what they wear. */
+export type MatchGroup = {
+  id: string; workspace_id: string; name: string; note: string;
+  parts: (Match & { duration_ms: number | null; filename: string | null; calibration_quality: string | null })[];
+  totals: { parts: number; ready: number; failed: number; duration_ms: number; rallies: number; shots: number; needs_review: number; without_winner: number; outdated: number };
+  players: { player_id: string | null; name: string; initials: string; parts: number[]; rallies: number; won: number; decided: number; win_rate: number | null;
+    shots: number; shots_located: number; shot_mix: { cls: ShotClass; count: number; share: number | null }[]; zones: Record<ZoneKey, number> | null }[];
 };
 export type ShotEvent = {
   id: string; rally_id: string | null; timestamp_ms: number; hitter_id: string | null; actor_player_id: string | null; actor_track_id: string | null;
@@ -52,7 +63,7 @@ export type Occupancy = { cell_m: number; x_range: [number, number]; y_range: [n
 export type MetricValues = {
   metric_version: string;
   sample: Record<string, number>;
-  quality: { calibration: string; track_coverage: number | null; players_tracked: number; needs_review: number };
+  quality: { calibration: string; camera_moved?: boolean; track_coverage: number | null; players_tracked: number; needs_review: number };
   match_flow: { rally_count: number; won: number; lost: number; unknown_winner: number; final_margin: number; longest_run: number; lead_changes: number; insufficient: boolean;
     flow: { rally_id: string; number: number; game: number | null; winner: Team | null; margin: number; start_ms: number }[];
     duration_ms: { mean: number; median: number; max: number; total: number } | null; shots_per_rally: { mean: number; median: number; max: number } | null };
@@ -79,7 +90,7 @@ export type Track = { id: string; label: string; match_player_id: string | null;
 export type Positions = { calibrated: boolean; image: { width: number; height: number } | null; ball: number[][];
   tracks: { track_id: string; label: string; match_player_id: string | null; points: number[][]; court: number[][] | null }[] };
 export type Calibration = { id: string; source: string; landmarks: Record<string, [number, number]>; image_width: number; image_height: number;
-  frame_ms: number | null; n_points: number; mean_px: number | null; max_px: number | null; mean_m: number | null; quality: string; lines: number[][][] | null };
+  frame_ms: number | null; n_points: number; mean_px: number | null; max_px: number | null; mean_m: number | null; quality: string; created_at: string; lines: number[][][] | null };
 export type Landmark = { name: string; label: string; court_xy_m: [number, number] };
 export type Correction = { id: string; object_type: string; object_id: string; field: string; original_value: string | null; corrected_value: string | null; reason: string | null; user_name: string | null; review_status: string; created_at: string };
 export type AuditRow = { id: string; action: string; object_type: string | null; object_id: string | null; detail: Record<string, unknown>; match_id: string | null; actor: string; created_at: string };
@@ -90,7 +101,7 @@ export type Report = {
   rallies: { id: string; number: number; start_ms: number; end_ms: number; duration_ms: number; game: number | null; winner: Team | null; ended_by: string; tags: string[]; bookmarked: boolean; provenance: string; needs_review: boolean; shots: number }[];
 };
 export type Profile = {
-  player: RosterPlayer; included_matches: number; insufficient: boolean; note: string; metric_version: string;
+  player: RosterPlayer; kind: "singles" | "doubles"; kinds: Record<"singles" | "doubles", number>; included_matches: number; insufficient: boolean; note: string; metric_version: string;
   totals: { rallies_won: number; rallies_decided: number; rally_win_rate: number | null; shots: number; shots_located: number };
   shot_mix: { cls: ShotClass; count: number; share: number | null }[]; zones: Record<ZoneKey, number> | null;
   trend: { date: string | null; match_id: string; win_rate: number | null }[];

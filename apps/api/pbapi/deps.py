@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from .config import Settings
 from .db import utcnow
-from .models import ADMIN_ROLES, EDIT_ROLES, AuditLog, AuthSession, Match, Membership, User
+from .models import ADMIN_ROLES, EDIT_ROLES, AuditLog, AuthSession, Event, Match, Membership, Rally, User
 from .security import token_hash
 from .storage import Storage
 
@@ -97,6 +97,16 @@ def match_for(db: Session, user: User, match_id: str, need: str = "read") -> Mat
         raise HTTPException(404, "Not found")
     membership(db, user, match.workspace_id, need)
     return match
+
+
+def attach_events(db: Session, match_id: str) -> None:
+    """Point every shot at the rally that contains its timestamp (after rally boundaries changed or rallies were replaced)."""
+    db.flush()
+    rallies = list(db.execute(select(Rally).where(Rally.match_id == match_id, Rally.deleted.is_(False)).order_by(Rally.start_ms)).scalars())
+    for e in db.execute(select(Event).where(Event.match_id == match_id, Event.deleted.is_(False))).scalars():
+        owner = next((r.id for r in rallies if r.start_ms <= e.timestamp_ms <= r.end_ms), None)
+        if e.rally_id != owner:
+            e.rally_id = owner
 
 
 def audit(db: Session, *, workspace_id: str | None, actor_id: str | None, action: str, object_type: str | None = None,

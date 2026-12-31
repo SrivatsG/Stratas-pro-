@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { BRAND, Wordmark } from "@/components/Brand";
 import { useSession } from "@/components/Session";
 
 const items = [
@@ -19,7 +20,7 @@ export default function DashNav() {
   const { user, workspace, workspaces, switchWorkspace, signOut } = useSession();
   return (
     <aside className="db-side">
-      <Link href="/" className="wordmark db-brand" aria-label="pickleballIQ home"><span className="mark" aria-hidden="true" />pickleball<b>IQ</b></Link>
+      <Link href="/" className="wordmark db-brand" aria-label={`${BRAND.full} home`}><Wordmark /></Link>
       <nav aria-label="Dashboard">
         {items.map((it) => {
           const active = path.startsWith(it.href);

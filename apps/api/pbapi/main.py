@@ -15,10 +15,11 @@ from . import PIPELINE_VERSION, __version__
 from .analytics import glossary
 from .config import Settings, load_settings
 from .db import Base, make_engine, make_session_factory
+from .google import GoogleClient
 from .pipeline.perception import Perception, default_perception
 from .pipeline.runner import WorkerContext
 from .ratelimit import AuthLimits
-from .routers import auth, insight_routes, matches, review, workspaces
+from .routers import auth, groups, insight_routes, matches, review, workspaces
 from .storage import make_storage
 from .worker import start_thread
 
@@ -65,6 +66,9 @@ def create_app(settings: Settings | None = None, perception: Perception | None =
     app.state.auth_limits = AuthLimits(account_failures=settings.login_account_failures, address_failures=settings.login_address_failures,
                                        window_s=settings.login_window_s, signups_per_hour=settings.signups_per_hour)
 
+    app.state.google = GoogleClient(settings.google_client_id, settings.google_client_secret,
+                                    f"{settings.public_url}/api/v1/auth/google/callback")
+
     # Credentials are allowed so the browser sends the session cookie; origins are an explicit list, never "*".
     app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins), allow_credentials=True,
                        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -90,7 +94,7 @@ def create_app(settings: Settings | None = None, perception: Perception | None =
         return response
 
     api = APIRouter(prefix="/api/v1")
-    for module in (auth, workspaces, matches, review, insight_routes):
+    for module in (auth, workspaces, matches, groups, review, insight_routes):
         api.include_router(module.router)
 
     @api.get("/health", tags=["system"])

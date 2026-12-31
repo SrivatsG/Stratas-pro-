@@ -63,6 +63,20 @@ def describe_box(frame_rgb: np.ndarray, box) -> np.ndarray | None:
     return np.concatenate(parts)
 
 
+def describe_clear(frame_rgb: np.ndarray, rows: list[tuple[tuple, float]], min_score: float = 0.5) -> list[tuple[tuple, np.ndarray]]:
+    """[(box, description)] for the confident boxes of a frame that no other person overlaps (a shared crop mixes two people)."""
+    sure = [b for b, s in rows if s >= min_score]
+    others = [b for b, s in rows if s >= 0.4]
+    out = []
+    for b in sure:
+        if any(o is not b and _iou(o, b) > 0.02 for o in others):
+            continue
+        d = describe_box(frame_rgb, b)
+        if d is not None:
+            out.append((b, d))
+    return out
+
+
 def distance(a: np.ndarray, b: np.ndarray) -> float:
     """Hellinger distance averaged over the two regions: 0 = identical colours, 1 = nothing in common."""
     d = []
@@ -81,8 +95,24 @@ def _iou(a, b) -> float:
     return inter / union if union > 0 else 0.0
 
 
-def pick_samples(tracks: list[dict], per_track: int = 8) -> list[tuple[int, str, list[float]]]:
-    """(t_ms, track_id, box) to describe: per track, up to `per_track` confident, unobstructed boxes spread over its life.
+def summarise(samples: list[tuple[int, np.ndarray]], bin_ms: int = 1000) -> dict | None:
+    """One track's descriptions [(t_ms, vector)] -> what is stored: the overall look and one averaged look per `bin_ms`.
+
+    Averaging a second of samples steadies the description (pose and shadow change it from frame to frame);
+    keeping them in time order with their times lets the matcher find where a track moved on to someone else."""
+    if not samples:
+        return None
+    bins: dict[int, list[tuple[int, np.ndarray]]] = {}
+    for t, v in samples:
+        bins.setdefault(int(t) // bin_ms, []).append((int(t), v))
+    rows = [(int(np.mean([t for t, _ in b])), np.mean([v for _, v in b], axis=0)) for _, b in sorted(bins.items())]
+    return {"version": DESCRIPTOR_VERSION, "vector": [round(float(v), 5) for v in np.mean([v for _, v in samples], axis=0)],
+            "samples": len(samples), "per_sample": [[round(float(x), 4) for x in v] for _, v in rows], "times": [t for t, _ in rows]}
+
+
+def pick_samples(tracks: list[dict], per_track: int = 8, every_ms: int = 1500) -> list[tuple[int, str, list[float]]]:
+    """(t_ms, track_id, box) to describe: per track, `per_track` confident, unobstructed boxes spread over its life,
+    or one every `every_ms` if that is more.
 
     A box that overlaps another track's box at the same moment is skipped: its crop would mix two people."""
     by_time: dict[int, list[tuple[str, list[float]]]] = {}
@@ -97,7 +127,8 @@ def pick_samples(tracks: list[dict], per_track: int = 8) -> list[tuple[int, str,
         pts = clear or pts
         if not pts:
             continue
-        bins = np.array_split(np.arange(len(pts)), min(per_track, len(pts)))
+        wanted = max(per_track, int((pts[-1][0] - pts[0][0]) // every_ms))
+        bins = np.array_split(np.arange(len(pts)), min(wanted, len(pts)))
         for idx in bins:
             best = max((pts[i] for i in idx), key=lambda p: p[5] if len(p) > 5 else 0.0)
             out.append((int(best[0]), tr["track_id"], list(best[1:5])))
@@ -105,8 +136,10 @@ def pick_samples(tracks: list[dict], per_track: int = 8) -> list[tuple[int, str,
 
 
 def describe_tracks(video_path: Path, tracks: list[dict], per_track: int = 8,
-                    progress=None) -> dict[str, dict]:
-    """track_id -> {"version", "vector", "samples"} from frames of the video (reads forwards, seeks over long gaps)."""
+                    progress=None, offset_ms: int = 0) -> dict[str, dict]:
+    """track_id -> {"version", "vector", "samples"} from frames of the video (reads forwards, seeks over long gaps).
+
+    `offset_ms`: where in the file the tracks' time 0 is."""
     import cv2
 
     samples = pick_samples(tracks, per_track)
@@ -114,11 +147,11 @@ def describe_tracks(video_path: Path, tracks: list[dict], per_track: int = 8,
     if not cap.isOpened():
         raise ValueError(f"could not open {video_path} as a video")
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0) or 30.0
-    vectors: dict[str, list[np.ndarray]] = {}
+    vectors: dict[str, list[tuple[int, np.ndarray]]] = {}
     position, frame_rgb, frame_at = 0, None, -1
     try:
         for n, (t_ms, tid, box) in enumerate(samples):
-            target = int(round(t_ms * fps / 1000.0))
+            target = int(round((t_ms + offset_ms) * fps / 1000.0))
             if target != frame_at:
                 if target < position or target - position > 90:
                     cap.set(cv2.CAP_PROP_POS_FRAMES, target)
@@ -132,12 +165,9 @@ def describe_tracks(video_path: Path, tracks: list[dict], per_track: int = 8,
                 frame_rgb, frame_at = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), target
             d = describe_box(frame_rgb, box)
             if d is not None:
-                vectors.setdefault(tid, []).append(d)
+                vectors.setdefault(tid, []).append((t_ms, d))
             if progress and n % 50 == 0:
                 progress(n / max(1, len(samples)))
     finally:
         cap.release()
-    return {tid: {"version": DESCRIPTOR_VERSION, "vector": [round(float(v), 5) for v in np.mean(vs, axis=0)], "samples": len(vs),
-                  # each sample's own description, in time order: lets the matcher notice a track that switches people
-                  "per_sample": [[round(float(v), 4) for v in x] for x in vs]}
-            for tid, vs in vectors.items()}
+    return {tid: summarise(vs) for tid, vs in vectors.items()}

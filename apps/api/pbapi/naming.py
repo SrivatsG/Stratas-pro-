@@ -16,13 +16,19 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session, undefer
 
-from . import identity
+from . import identity, serving
 from .analytics import service as analytics
 from .deps import audit
 from .models import Correction, Event, Match, Rally, Track
 from pbml import court
+from pbml.components.audio_contacts import TAG_CUT_START
 
 SERVE_VERSION = "serve-return-from-positions-0.1"
+ORDER_VERSION = "serve-return-from-order-0.1"
+# A serve crosses the court, bounces and is returned: on one recording (GP020273) the first two hits of
+# 35 of 41 checked rallies were 0.8-2.2 s apart. Closer than that, one of the two sounds is usually a
+# bounce; further apart, the return was too quiet to hear and the second sound is a later shot.
+RETURN_AFTER_SERVE_MS = (800, 2200)
 KITCHEN_DEPTH = 3.0      # m from the net: the returner's partner waits at the kitchen line
 DEEP = 5.0               # m from the net: server, server's partner and returner start near their baselines
 POSITION_TOLERANCE_MS = 400
@@ -39,8 +45,7 @@ def _clock(ms: int) -> str:
 def load(db: Session, match: Match) -> tuple[list[Track], list[identity.TrackInfo], list | None]:
     rows = list(db.execute(select(Track).where(Track.match_id == match.id).options(undefer(Track.points), undefer(Track.appearance))
                            .order_by(Track.start_ms)).scalars())
-    cal = analytics.active_calibration(db, match.id)
-    h = cal.homography if cal is not None and cal.homography and cal.quality in analytics.USABLE_CALIBRATION else None
+    h = analytics.trusted_homography(db, match)
     infos = identity.prepare([{"id": t.id, "label": t.label, "points": t.points, "appearance": t.appearance} for t in rows], h)
     return rows, infos, h
 
@@ -71,6 +76,55 @@ def clear_auto_clashes(db: Session, track: Track, player_id: str) -> int:
     return cleared
 
 
+def _divide(db: Session, t: Track, pieces: list[tuple[list, dict | None]], taken: set[str]) -> list[Track]:
+    """Store a track as several rows, one per piece. The first piece keeps the row, the others are labelled "12.2", "12.3"..."""
+    n_all, cover, base, out = max(1, t.n_points), t.coverage, t.label.split(".")[0], []
+    for i, (points, appearance) in enumerate(pieces):
+        row = t
+        if i:
+            label = next(f"{base}.{s}" for s in range(2, 10_000) if f"{base}.{s}" not in taken)
+            taken.add(label)
+            row = Track(match_id=t.match_id, run_id=t.run_id, label=label, model_version=t.model_version)
+            db.add(row)
+        row.points, row.appearance = points, appearance
+        row.start_ms, row.end_ms, row.n_points = int(points[0][0]), int(points[-1][0]), len(points)
+        row.mean_confidence = round(float(np.mean([p[5] if len(p) > 5 else 0.0 for p in points])), 3)
+        row.coverage = round(cover * len(points) / n_all, 4)
+        out.append(row)
+    return out
+
+
+def cut_mixed_tracks(db: Session, match: Match) -> int:
+    """Split every track that moves on to another of the four players (judged by clothing), so each piece can be named.
+
+    The first piece keeps the row. A name a person gave stays on the longest piece that looks like that player;
+    the other pieces are named automatically. Returns how many cuts were made."""
+    rows, infos, _ = load(db, match)
+    seeds = {t.id: t.match_player_id for t in rows if t.assigned_by == "person" and t.match_player_id}
+    looks = identity.looks_of(infos, seeds)
+    if len(looks) < len(match.players):
+        return 0
+    taken = {t.label for t in rows}
+    by_id, cuts = {t.id: t for t in rows}, 0
+    for info in infos:
+        changes = identity.person_changes(info, looks)
+        if not changes:
+            continue
+        t = by_id[info.id]
+        pieces = identity.cut(t.points, t.appearance, [when for when, _ in changes[1:]])
+        if len(pieces) != len(changes):
+            continue
+        named = t.match_player_id if t.assigned_by == "person" else None
+        keeper = max((i for i, (_, pid) in enumerate(changes) if pid == named), key=lambda i: len(pieces[i][0]), default=None)
+        for i, row in enumerate(_divide(db, t, pieces, taken)):
+            keep = named is not None and i == keeper
+            row.match_player_id, row.assigned_by = (named, "person") if keep else (None, None)
+            row.assign_confidence, row.assign_reason = None, None
+        cuts += len(pieces) - 1
+    db.flush()
+    return cuts
+
+
 def name_tracks(db: Session, match: Match, actor_id: str | None) -> dict:
     """Name every track not named by a person. Raises NamingError when the coach's own names are not ready."""
     players = [{"id": p.id, "team": p.team, "name": p.name} for p in match.players]
@@ -80,10 +134,19 @@ def name_tracks(db: Session, match: Match, actor_id: str | None) -> dict:
     if not rows:
         raise NamingError("There are no player tracks yet. They appear after the video has been processed.")
     seeds = {t.id: t.match_player_id for t in rows if t.assigned_by == "person" and t.match_player_id}
+    # only the players in the picture need a name; anyone a person did name was evidently there
+    seen = {p.id for p in match.players_in_view} | set(seeds.values())
+    players = [p for p in players if p["id"] in seen]
     missing = identity.missing_players(players, seeds)
     if missing:
         names = ", ".join(p["name"] for p in players if p["id"] in missing)
-        raise NamingError(f"Name at least one track for every player first. Still missing: {names}.")
+        raise NamingError(f"Name at least one track for every player first. Still missing: {names}. "
+                          "If someone is never in the picture, say so under \"What the camera sees\".")
+    # before looking for clashes: a named track that follows two people would clash with itself further on
+    cuts = cut_mixed_tracks(db, match)
+    if cuts:
+        rows, infos, h = load(db, match)
+        seeds = {t.id: t.match_player_id for t in rows if t.assigned_by == "person" and t.match_player_id}
     clashes = identity.clashes(infos, seeds)
     if clashes:
         name = {p["id"]: p["name"] for p in players}
@@ -96,9 +159,24 @@ def name_tracks(db: Session, match: Match, actor_id: str | None) -> dict:
 
     decisions = identity.assign(infos, players, seeds)
     named = to_check = unnamed = 0
+    taken = {t.label for t in rows}
     for t in rows:
         d = decisions.get(t.id)
         if d is None:
+            continue
+        if d.player_id and d.lost:
+            # a stronger track is this player for part of this one: that part stays unnamed
+            pieces = identity.cut(t.points, t.appearance, sorted({edge for a, b in d.lost for edge in (a - 1, b)}))
+            for row in _divide(db, t, pieces, taken):
+                middle = row.points[len(row.points) // 2][0]
+                gone = any(a <= middle <= b for a, b in d.lost)
+                row.match_player_id = None if gone else d.player_id
+                row.assigned_by = None if gone else "auto"
+                row.assign_confidence = None if gone else d.confidence
+                row.assign_reason = ("another track is this player at that time" if gone else d.reason)[:200]
+            cuts += len(pieces) - 1
+            named += 1
+            to_check += d.confidence < identity.CHECK_BELOW
             continue
         t.match_player_id = d.player_id
         t.assigned_by = "auto" if d.player_id else None
@@ -110,10 +188,14 @@ def name_tracks(db: Session, match: Match, actor_id: str | None) -> dict:
         else:
             unnamed += 1
     db.flush()
+    if cuts:
+        rows, infos, h = load(db, match)
     owner = {t.id: t.match_player_id for t in rows if t.match_player_id}
+    serve_return_from_order(db, match)
     serves = attribute_serve_return(db, match, infos, owner, players)
-    summary = {"named": named, "to_check": to_check, "unnamed": unnamed, "from_person": len(seeds), "serves": serves,
-               "version": identity.VERSION}
+    order = serving.infer(db, match, infos, owner)
+    summary = {"named": named, "to_check": to_check, "unnamed": unnamed, "from_person": len(seeds), "cuts": cuts, "serves": serves,
+               "serving_found": order["serving_found"], "winners": order["winners_set"], "version": identity.VERSION}
     audit(db, workspace_id=match.workspace_id, actor_id=actor_id, action="tracks.named", object_type="match", object_id=match.id,
           match_id=match.id, detail=summary)
     analytics.recompute(db, match)
@@ -155,7 +237,8 @@ def attribute_serve_return(db: Session, match: Match, infos: list[identity.Track
         if len(shots) < 2:
             continue
         serve, ret = shots[0], shots[1]
-        if any(e.provenance != "model_candidate" or e.id in touched or e.annotation_status == "verified" for e in (serve, ret)):
+        if any(e.provenance != "model_candidate" or e.id in touched or e.annotation_status == "verified"
+               or serving.named_elsewhere(e) for e in (serve, ret)):
             continue
         at_ret = {pid: _position(trs, ret.timestamp_ms) for pid, trs in by_player.items()}
         at_serve = {pid: _position(trs, serve.timestamp_ms) for pid, trs in by_player.items()}
@@ -173,6 +256,58 @@ def attribute_serve_return(db: Session, match: Match, infos: list[identity.Track
             e.original = {**(e.original or {}), "shot_class": cls, "actor_player_id": pid}
         done += 1
     return done
+
+
+def serve_return_from_order(db: Session, match: Match) -> int:
+    """Type the first shot of each rally as the serve and the second as the return, from their order alone.
+
+    Needs no player names, so it works before anyone is named; the hitter stays unknown until
+    attribute_serve_return() can place the players. Left alone: rallies cut off at the start of the
+    video (they do not begin with a serve), a first gap that does not fit a serve and its return (the
+    return only, when it is too long), and any shot a person verified, corrected or touched.
+    Returns the number of shots typed."""
+    db.flush()   # sessions do not autoflush: shots just re-attached to new rally boundaries must be visible to the queries below
+    touched = {c.object_id for c in db.execute(select(Correction).where(Correction.match_id == match.id)).scalars()}
+
+    def machine(e: Event) -> bool:
+        return (e.provenance == "model_candidate" and e.id not in touched and e.annotation_status != "verified"
+                and e.shot_class in ("unknown", "serve", "return"))
+
+    typed = 0
+    keep: set[str] = set()
+    rallies = db.execute(select(Rally).where(Rally.match_id == match.id, Rally.deleted.is_(False))).scalars()
+    for rally in rallies:
+        if TAG_CUT_START in (rally.tags or []):
+            continue
+        shots = list(db.execute(select(Event).where(Event.rally_id == rally.id, Event.deleted.is_(False), Event.event_type == "shot")
+                                .order_by(Event.timestamp_ms)).scalars())
+        if len(shots) < 2:
+            continue   # a rally is at least a serve and a return; one sound alone says too little
+        gap = shots[1].timestamp_ms - shots[0].timestamp_ms
+        if gap < RETURN_AFTER_SERVE_MS[0]:
+            continue   # one of the first two sounds is probably a bounce: which one is the serve is unclear
+        wanted = [(shots[0], "serve")]
+        if gap <= RETURN_AFTER_SERVE_MS[1]:
+            wanted.append((shots[1], "return"))
+        for e, cls in wanted:
+            if not machine(e):
+                continue
+            keep.add(e.id)
+            if e.shot_class == cls:
+                continue
+            e.shot_class = cls
+            e.confidence = min(e.confidence, 0.5)
+            e.annotation_status = "needs_review"
+            e.model_version = f"{(e.model_version or 'unknown').split(' + ')[0]} + {ORDER_VERSION}"
+            e.original = {**(e.original or {}), "shot_class": cls}
+            typed += 1
+    # an earlier guess of this rule that no longer sits first or second in a rally (boundaries moved) goes back to unknown
+    for e in db.execute(select(Event).where(Event.match_id == match.id, Event.deleted.is_(False),
+                                            Event.model_version.like(f"%{ORDER_VERSION}"))).scalars():
+        if e.id not in keep and machine(e) and e.shot_class != "unknown":
+            e.shot_class = "unknown"
+            e.original = {**(e.original or {}), "shot_class": "unknown"}
+    return typed
 
 
 def serve_and_return(team: dict[str, str], at_serve: dict[str, np.ndarray], at_ret: dict[str, np.ndarray]) -> tuple[str, str] | None:
@@ -218,5 +353,14 @@ def clear_names(db: Session, match: Match, user_id: str) -> int:
         n += 1
     audit(db, workspace_id=match.workspace_id, actor_id=user_id, action="tracks.cleared", object_type="match", object_id=match.id,
           match_id=match.id, detail={"cleared": n})
+    refresh_rally_inferences(db, match)   # hitters and winners that came from the names no longer follow
     analytics.recompute(db, match)
     return n
+
+
+def refresh_rally_inferences(db: Session, match: Match) -> None:
+    """After rallies, shots or names change: serve / return by order, then hitters and winners from the serving order."""
+    serve_return_from_order(db, match)
+    rows, infos, _ = load(db, match)
+    owner = {t.id: t.match_player_id for t in rows if t.match_player_id}
+    serving.infer(db, match, infos, owner)

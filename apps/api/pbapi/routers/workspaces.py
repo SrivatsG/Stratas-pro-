@@ -101,7 +101,7 @@ def remove_member(workspace_id: str, user_id: str, user: User = Depends(current_
 @router.get("/workspaces/{workspace_id}/players")
 def list_players(workspace_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[dict]:
     membership(db, user, workspace_id)
-    counts = dict(db.execute(select(MatchPlayer.player_id, func.count(func.distinct(MatchPlayer.match_id)))
+    counts = dict(db.execute(select(MatchPlayer.player_id, func.count(func.distinct(func.coalesce(Match.group_id, Match.id))))
                              .join(Match, Match.id == MatchPlayer.match_id)
                              .where(Match.workspace_id == workspace_id, Match.status != "deleted", MatchPlayer.player_id.is_not(None))
                              .group_by(MatchPlayer.player_id)).all())
