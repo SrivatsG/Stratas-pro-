@@ -19,6 +19,11 @@ venv/
 .vscode/
 .idea/
 
+# Local tool settings
+.claude/
+CLAUDE.md
+.mcp.json
+
 # OS / Office temp files
 .DS_Store
 Thumbs.db
