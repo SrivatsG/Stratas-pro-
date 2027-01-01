@@ -6,7 +6,7 @@ import io
 import pytest
 
 from conftest import perception_result
-from pbapi.models import Rally
+from pbapi.models import MetricSnapshot, Rally
 from pbapi.serving import TAG_WINNER
 
 RALLIES = [{"start_ms": 1000 * i, "end_ms": 1000 * i + 800, "confidence": 0.5, "model_version": "fake"} for i in (0, 1, 2)]
@@ -80,3 +80,12 @@ def test_a_winner_entered_with_a_new_rally_is_kept(coach):
     coach.post(f"/matches/{match_id}/rallies", {"start_ms": 0, "end_ms": 900, "winner": "them"})
     coach.post(f"/matches/{match_id}/rallies", {"start_ms": 1000, "end_ms": 1900, "winner": "us"})
     assert first(coach, match_id)["winner"] == "them" and not first(coach, match_id)["winner_guessed"]
+
+
+def test_numbers_from_older_rules_are_worked_out_again_when_opened(app, coach, guessed):
+    match_id, _ = guessed
+    with app.state.session_factory() as db:
+        row = db.query(MetricSnapshot).filter_by(match_id=match_id, is_current=True).one()
+        row.metric_version, row.values = "metrics-0.1.0", {**row.values, "match_flow": {**row.values["match_flow"], "won": 1}}
+        db.commit()
+    assert won(coach, match_id) == 0

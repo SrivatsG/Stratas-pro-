@@ -116,7 +116,7 @@ def recompute(db: Session, match: Match) -> MetricSnapshot:
 def current_snapshot(db: Session, match: Match) -> MetricSnapshot:
     snapshot = db.execute(select(MetricSnapshot).where(MetricSnapshot.match_id == match.id, MetricSnapshot.is_current.is_(True))
                           .order_by(MetricSnapshot.created_at.desc())).scalars().first()
-    if snapshot is None:
+    if snapshot is None or snapshot.metric_version != glossary.metric_version():      # never computed, or by older rules
         snapshot = recompute(db, match)
         db.commit()
     return snapshot
