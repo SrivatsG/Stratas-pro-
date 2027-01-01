@@ -95,7 +95,7 @@ function MatchReview() {
   }, [rallies, seek]);
   const setRallies = (next: Rally[]) => { ralliesQ.setData({ rallies: next }); reloadDerived(); void matchQ.reload(true); };
 
-  const shown = useMemo(() => rallies.filter((r) => filter === "All" ? true : filter === "Won" ? r.winner === "us" : filter === "Lost" ? r.winner === "them"
+  const shown = useMemo(() => rallies.filter((r) => filter === "All" ? true : filter === "Won" ? r.winner === "us" && !r.winner_guessed : filter === "Lost" ? r.winner === "them" && !r.winner_guessed
     : filter === "Review" ? r.needs_review : r.bookmarked), [rallies, filter]);
 
   if (matchQ.error) return <div className="db-page"><p className="form-error" role="alert">{matchQ.error}</p><Link className="btn small" href="/dashboard/matches">Back to matches</Link></div>;
@@ -263,7 +263,7 @@ function MatchReview() {
                   <span className="mono">{clock(r.duration_ms)}</span>
                   <span className="tag seqline">{r.bookmarked && <i className="star" aria-label="bookmarked">★</i>}{r.events.slice(0, 9).map((e) => e.shot_class).join(" › ") || "no shots tagged"}{r.events.length > 9 && " …"}{r.needs_review && <i className="flag">review</i>}{r.tags.map((t) => <i key={t} className="flag" title={t}>{shortTag(t)}</i>)}</span>
                   <span className="mono">{r.events.length}</span>
-                  <span className={`result ${r.winner ?? ""}`}>{r.winner === "us" ? "Won" : r.winner === "them" ? "Lost" : "—"}<small>{r.ended_by}</small></span>
+                  <span className={`result ${r.winner_guessed ? "" : r.winner ?? ""}`}>{r.winner === "us" ? "Won" : r.winner === "them" ? "Lost" : "—"}{r.winner_guessed && "?"}<small>{r.winner_guessed ? "guess, not counted" : r.ended_by}</small></span>
                   <span className={`mono conf ${r.provenance !== "model_candidate" ? "hi" : r.confidence < 0.7 ? "lo" : ""}`}>{r.provenance === "model_candidate" ? r.confidence.toFixed(2) : "✓"}</span>
                 </button>
               ))}

@@ -190,6 +190,8 @@ div.eyebrow { margin: 0; }
 .calib-absent { margin: 0 0 10px; } .calib-absent::first-letter { text-transform: uppercase; }
 .who-why { color: var(--orange-300); }
 .singles-tip { margin: 0 0 12px; }
+.winner-guess { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 12px; padding: 10px 12px; border: 1px dashed var(--orange-400); border-radius: 10px; color: var(--ivory-200); }
+.winner-guess span { flex: 1 1 240px; }
 .person .filters { margin: 0 0 12px; }
 /* What the camera sees */
 .camview-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; }

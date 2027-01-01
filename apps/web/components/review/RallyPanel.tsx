@@ -54,6 +54,12 @@ export default function RallyPanel({ match, rally, canEdit, time, onSeek, onRall
           </select>
         </label>
       </div>
+      {rally.winner && rally.winner_guessed && (
+        <p className="winner-guess small" role="status">
+          <span><b>{rally.winner === "us" ? match.title.us : match.title.them}</b> is a guess from who served next. It does not count in the stats until you confirm it.</span>
+          {canEdit && <button className="btn small" disabled={busy} onClick={() => void patchRally({ winner: rally.winner })} title="Also marks this rally as verified">Confirm winner</button>}
+        </p>
+      )}
       {match.format === "singles" && canEdit && (
         <p className="dim small singles-tip">Singles: set the winner. Whoever wins serves next, so the server and the hitters of the next rally are filled in for you to check. For the first rally, pick who hit the serve.</p>
       )}
