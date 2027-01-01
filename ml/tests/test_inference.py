@@ -225,6 +225,11 @@ def test_run_video_without_calibration_still_tracks(tmp_path, monkeypatch):
     record = json.loads((tmp_path / "o" / "tracks.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert record["points"][0]["court_xy_m"] is None
 
+    # asked to wait for the court: nobody is followed, and the stage says why
+    held = inference.run_video(video_path, models={"player_detection": "pretrained", "options": {"target_fps": 15}}, out_dir=tmp_path / "w",
+                               device="cpu", wait_for_court=True)
+    assert held["stages"]["players"]["status"] == "waiting" and held["tracks"] == []
+
 
 def test_run_video_with_small_real_vision_models(tmp_path, make_ctx, court_data, detection_data, clip_data):
     """Court, detector and ball checkpoints through the video path (barely trained: this checks the plumbing, not accuracy)."""

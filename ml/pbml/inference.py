@@ -386,8 +386,11 @@ def _shift(result: dict, by_ms: int) -> None:
 
 def run_video(video_path: Path, *, models_file: Path | None = None, models: dict | None = None, homography: list | None = None,
               out_dir: Path, device: str = "auto", progress: Progress | None = None, max_players: int | None = None,
-              window: tuple[int, int | None] | None = None) -> dict:
+              window: tuple[int, int | None] | None = None, wait_for_court: bool = False) -> dict:
     """Run every configured stage on one video, or on the part of it inside `window` (start_ms, end_ms).
+
+    With `wait_for_court`, players are not followed unless the court is known (given, or found by the court model):
+    without it the people seen longest are followed, and in a crowd those are spectators. The stage says "waiting".
 
     Times in the result are times in the file. The artifact files count from the start of the window,
     which inference.json records. See the module docstring for the result."""
@@ -443,7 +446,9 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
         # 2. players
         report("players", 0.0)
         tracks: list[dict] = []
-        if models.get("player_detection"):
+        if models.get("player_detection") and h is None and wait_for_court:
+            stages["players"].update(status="waiting", detail="waiting for the court to be marked, to tell players from people beside it")
+        elif models.get("player_detection"):
             version = version_of("player_detection", models["player_detection"])
             if models.get("player_tracking"):
                 version += " + " + version_of("player_tracking", models["player_tracking"])
