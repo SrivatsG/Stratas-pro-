@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, undefer
 
 from ..models import Calibration, Event, Insight, Match, MetricSnapshot, Rally, Track
+from ..serving import guessed_winner
 from . import glossary, insights
 from .engine import MatchData, PlayerRef, RallyRec, ShotRec, compute
 
@@ -42,7 +43,7 @@ def track_court_points(points: list, homography: list) -> np.ndarray:
 def load_match_data(db: Session, match: Match) -> MatchData:
     players = [PlayerRef(id=p.id, name=p.name, team=p.team, position=p.position, roster_id=p.player_id) for p in match.players]
     in_view = {p.id for p in match.players_in_view}
-    rallies = [RallyRec(id=r.id, start_ms=r.start_ms, end_ms=r.end_ms, winner=r.winner, ended_by=r.ended_by, game=r.game,
+    rallies = [RallyRec(id=r.id, start_ms=r.start_ms, end_ms=r.end_ms, winner=None if guessed_winner(r) else r.winner, ended_by=r.ended_by, game=r.game,
                         confidence=r.confidence, provenance=r.provenance, annotation_status=r.annotation_status, tags=list(r.tags or []))
                for r in db.execute(select(Rally).where(Rally.match_id == match.id, Rally.deleted.is_(False))).scalars()]
 

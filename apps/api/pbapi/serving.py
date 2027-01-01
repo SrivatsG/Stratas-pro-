@@ -10,7 +10,8 @@ if the partner serves next, the serving team lost (second server). Nothing is in
 long break (a new game or a missing rally), for the last rally, for a rally that starts before the
 video, or where a person set the winner or it was read from the video (TAG_VIDEO). When the serve
 already has a named hitter, that player is the server, whatever the positions say. Missing points (a rally the detector never found) make the
-rally before it wrong, so every winner set here is tagged for checking.
+rally before it wrong, so every winner set here is tagged for checking and left out of the statistics
+until a person confirms it (`guessed_winner`).
 
 Checked on one recording (GP020273, Dec 2026): the serving team was found for 38 of 41 rallies and
 the server for 25; the serving order it gives obeys the doubles rules and matched the frames looked
@@ -34,6 +35,11 @@ WINNER_TAGS = (TAG_WINNER, TAG_VIDEO)
 KITCHEN_M = 4.0          # a receiving partner waits within this distance of the net
 BEFORE_SERVE_MS = 600    # positions are taken as the median over this stretch before the serve
 LONG_BREAK_MS = 30_000   # a gap this long between rallies may be a new game or a missed point
+
+
+def guessed_winner(rally: Rally) -> bool:
+    """The winner was worked out from the serving order and nobody has confirmed it, so it must not count."""
+    return rally.winner is not None and TAG_WINNER in (rally.tags or [])
 
 
 def _position(tracks: list, t_ms: int) -> np.ndarray | None:
@@ -126,7 +132,8 @@ def infer(db: Session, match: Match, infos: list, owner: dict[str, str]) -> dict
 
     winners = 0
     for k, (rally, serving, server, _) in enumerate(setups):
-        if rally.id in winner_by_person or TAG_VIDEO in (rally.tags or []):
+        known = rally.winner is not None and not guessed_winner(rally)      # confirmed, set by hand or read from the video
+        if known or rally.id in winner_by_person:
             continue
         new = None
         if k + 1 < len(setups) and serving:

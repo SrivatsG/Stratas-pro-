@@ -9,7 +9,10 @@
 # 28 Dec 2026: kitchen_established now also covers singles. No value computed before changes (there were
 # no singles matches), so the version stays.
 
-version: metrics-0.1.0
+# 1 Jan 2027: a winner worked out from the serving order counts only once a person confirms it. Values of matches
+# with unconfirmed winners change, so the version is 0.2.0.
+
+version: metrics-0.2.0
 
 constants:
   kitchen_zone_m: 3.13        # within this distance of the net = "at the kitchen line" (2.13 m non-volley zone + 1.0 m)
@@ -43,7 +46,7 @@ metrics:
   - id: rally_margin
     name: Rally margin (momentum)
     family: Match flow
-    definition: Running total of rallies won minus rallies lost by our team, in match order. Rallies with an unknown winner leave the line flat.
+    definition: Running total of rallies won minus rallies lost by our team, in match order. Rallies with an unknown or unconfirmed winner leave the line flat.
     formula: cumulative sum of (+1 won, -1 lost, 0 unknown)
     requires: [rally boundaries, rally winner]
     caveats: Includes side-out rallies, so it is not the scoreboard.
