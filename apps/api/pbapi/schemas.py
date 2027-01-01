@@ -164,6 +164,10 @@ class UploadRequest(Body):
     size_bytes: int = Field(gt=0)
 
 
+class RunStart(Body):
+    without_court: bool = False      # follow players although the court is not marked
+
+
 class CalibrationPut(Body):
     landmarks: dict[str, tuple[float, float]]
     image_width: int = Field(gt=0, le=16384)

@@ -134,7 +134,8 @@ def get_match(match_id: str, user: User = Depends(current_user), db: Session = D
 
 
 @router.patch("/matches/{match_id}")
-def update_match(match_id: str, body: schemas.MatchUpdate, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+def update_match(match_id: str, body: schemas.MatchUpdate, user: User = Depends(current_user), db: Session = Depends(get_db),
+                 settings: Settings = Depends(get_settings)) -> dict:
     match = match_for(db, user, match_id, "edit")
     changes = body.model_dump(exclude_unset=True)
     changed: dict = {}
@@ -187,6 +188,7 @@ def update_match(match_id: str, body: schemas.MatchUpdate, user: User = Depends(
               match_id=match.id, detail={"changed": changed})
     if changed.keys() & {"view", "players_in_view", "camera_still"}:
         analytics.recompute(db, match)        # which positions count has changed
+        runner.track_if_court_ready(db, match, settings, user.id)
     db.commit()
     db.refresh(match)
     return _detail(db, match)
@@ -375,18 +377,22 @@ def list_runs(match_id: str, user: User = Depends(current_user), db: Session = D
 
 
 @router.post("/matches/{match_id}/runs", status_code=201)
-def start_run(match_id: str, user: User = Depends(current_user), db: Session = Depends(get_db),
+def start_run(match_id: str, body: schemas.RunStart | None = None, user: User = Depends(current_user), db: Session = Depends(get_db),
               settings: Settings = Depends(get_settings)) -> dict:
-    """Process the match again (retry after a failure, or after models or calibration changed)."""
+    """Process the match again (retry after a failure, or after models or calibration changed).
+
+    Without a body, an earlier choice to follow players without the court still stands."""
     match = match_for(db, user, match_id, "edit")
     asset = source_asset(db, match.id)
     if asset is None:
         raise HTTPException(409, "Upload a video before processing")
     if db.execute(select(ProcessingRun.id).where(ProcessingRun.match_id == match.id, ProcessingRun.status.in_(ACTIVE_RUN))).first():
         raise HTTPException(409, "This match is already queued or processing")
-    run = runner.new_run(db, match, asset, settings, user.id)
+    earlier = latest_run(db, match.id)
+    without_court = body.without_court if body else bool(earlier and (earlier.manifest or {}).get("without_court"))
+    run = runner.new_run(db, match, asset, settings, user.id, without_court)
     audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="run.requested", object_type="processing_run", object_id=run.id,
-          match_id=match.id)
+          match_id=match.id, detail={"without_court": True} if without_court else None)
     db.commit()
     return _run_json(db, run, full=True)
 

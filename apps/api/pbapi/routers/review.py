@@ -14,9 +14,11 @@ from sqlalchemy.orm import Session, undefer
 
 from .. import calibration as calib, naming, schemas, serializers, serving
 from ..analytics import service as analytics
+from ..config import Settings
 from ..db import utcnow
-from ..deps import attach_events, audit, current_user, get_db, match_for, membership
+from ..deps import attach_events, audit, current_user, get_db, get_settings, match_for, membership
 from ..models import BallTrack, Calibration, Correction, Event, Match, MatchPlayer, Rally, Track, User
+from ..pipeline import runner
 
 router = APIRouter(tags=["review"])
 
@@ -61,7 +63,9 @@ def get_calibration(match_id: str, user: User = Depends(current_user), db: Sessi
 
 
 @router.put("/matches/{match_id}/calibration")
-def put_calibration(match_id: str, body: schemas.CalibrationPut, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+def put_calibration(match_id: str, body: schemas.CalibrationPut, user: User = Depends(current_user), db: Session = Depends(get_db),
+                    settings: Settings = Depends(get_settings)) -> dict:
+    """Save the court. Player tracking that was waiting for it starts by itself."""
     match = match_for(db, user, match_id, "edit")
     try:
         fitted = calib.fit({k: list(v) for k, v in body.landmarks.items()}, body.image_width, body.image_height)
@@ -77,6 +81,7 @@ def put_calibration(match_id: str, body: schemas.CalibrationPut, user: User = De
     audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="calibration.saved", object_type="match", object_id=match.id,
           match_id=match.id, detail={"quality": fitted["quality"], "mean_m": fitted["mean_m"], "n_points": fitted["n_points"]})
     analytics.recompute(db, match)
+    runner.track_if_court_ready(db, match, settings, user.id)
     db.commit()
     return {"calibration": serializers.calibration(cal, calib.court_lines_image(cal.homography)), "fit": {
         "notes": fitted["notes"], "outliers": fitted["outliers"], "per_landmark": fitted["per_landmark"]}}
