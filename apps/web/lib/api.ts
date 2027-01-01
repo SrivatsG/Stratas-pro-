@@ -15,7 +15,7 @@ export type Workspace = { id: string; name: string; owner_id: string; retention_
 export type Member = { user_id: string; name: string; email: string; role: string; since: string };
 export type RosterPlayer = { id: string; name: string; handedness: "R" | "L" | null; is_own: boolean; tier: number | null; notes: string | null; initials: string; matches: number };
 export type MatchPlayer = { id: string; player_id: string | null; name: string; position: number; initials: string; in_view: boolean };
-export type Stage = { status: "done" | "skipped" | "failed"; detail: string; warnings: string[] };
+export type Stage = { status: "done" | "skipped" | "failed" | "waiting"; detail: string; warnings: string[] };
 export type Run = {
   id: string; status: string; stage: string | null; progress: number; retrying: boolean; attempts: number | null; error: string | null;
   pipeline_version: string; model_versions: Record<string, string>; compute_seconds: number; gpu_seconds: number;
