@@ -247,16 +247,16 @@ const VideoReview = forwardRef<ReviewHandle, Props>(function VideoReview(
         aria-valuetext={clock(time)}
         onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); seek(from + ((e.clientX - r.left) / r.width) * (until - from)); }}>
         {rallies.map((r) => (
-          <button key={r.id} className={`seg ${r.winner ?? "unknown"} ${r.needs_review ? "review" : ""} ${selectedRallyId === r.id ? "sel" : ""}`}
+          <button key={r.id} className={`seg ${r.winner_guessed ? "unknown" : r.winner ?? "unknown"} ${r.needs_review ? "review" : ""} ${selectedRallyId === r.id ? "sel" : ""}`}
             style={{ left: `${share(r.start_ms)}%`, width: `${Math.max(0.25, share(r.end_ms) - share(r.start_ms))}%` }}
-            title={`Rally ${r.number} · ${clock(r.start_ms)} · ${r.winner === "us" ? "won" : r.winner === "them" ? "lost" : "winner not recorded"}${r.needs_review ? " · needs review" : ""}`}
+            title={`Rally ${r.number} · ${clock(r.start_ms)} · ${r.winner_guessed ? "winner guessed, not confirmed" : r.winner === "us" ? "won" : r.winner === "them" ? "lost" : "winner not recorded"}${r.needs_review ? " · needs review" : ""}`}
             onClick={(e) => { e.stopPropagation(); onPickRally(r); seek(r.start_ms); }} aria-label={`Rally ${r.number}`} />
         ))}
         {current?.events.map((ev) => <i key={ev.id} className="mark" style={{ left: `${share(ev.timestamp_ms)}%` }} />)}
         <i className="head" style={{ left: `${Math.max(0, share(time))}%` }} />
       </div>
       <div className="timeline-legend mono">
-        <span><i className="sw lime" /> won</span><span><i className="sw hatch" /> lost</span><span><i className="sw grey" /> winner not recorded</span>
+        <span><i className="sw lime" /> won</span><span><i className="sw hatch" /> lost</span><span><i className="sw grey" /> winner not confirmed</span>
         <span><i className="sw review" /> needs review</span>
       </div>
       {footer}
