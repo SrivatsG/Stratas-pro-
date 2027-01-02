@@ -113,3 +113,91 @@ def merge_lines(segments: np.ndarray, count: int) -> np.ndarray:
         left &= ~taken
     lines = np.array(sorted(lines, key=lambda v: -v[3]))
     return lines[:, :3]
+
+
+# ---------- courts that could be there ----------
+
+def _quad_homographies(quads: np.ndarray) -> np.ndarray:
+    """Unit square (0,0) (1,0) (1,1) (0,1) -> each quad (n, 4, 2), as (n, 3, 3)."""
+    (x0, y0), (x1, y1), (x2, y2), (x3, y3) = (quads[:, i].T for i in range(4))
+    dx1, dx2, dx3 = x1 - x2, x3 - x2, x0 - x1 + x2 - x3
+    dy1, dy2, dy3 = y1 - y2, y3 - y2, y0 - y1 + y2 - y3
+    det = dx1 * dy2 - dx2 * dy1
+    with np.errstate(divide="ignore", invalid="ignore"):
+        g, h = (dx3 * dy2 - dx2 * dy3) / det, (dx1 * dy3 - dx3 * dy1) / det
+    return np.stack([x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h, np.ones_like(g)], axis=1).reshape(-1, 3, 3)
+
+
+def _project(hs: np.ndarray, pts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(n, m, 2) picture positions of (m, 2) court points under each (n, 3, 3), and the depths (n, m)."""
+    hom = np.einsum("nij,mj->nmi", hs, np.column_stack([pts, np.ones(len(pts))]))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return hom[..., :2] / hom[..., 2:], hom[..., 2]
+
+
+def _believable(hs: np.ndarray, width: int, height: int, p: dict) -> np.ndarray:
+    """Could a real camera above the floor, with square pixels and its centre mid-picture, see the court like this?"""
+    shift = np.array([[1, 0, -width / 2], [0, 1, -height / 2], [0, 0, 1.0]])
+    hs = shift @ hs
+    a, b = hs[:, :, 0], hs[:, :, 1]
+    best = np.full(len(hs), np.inf)
+    for f in np.geomspace(*p["focal"], 18) * max(width, height):
+        scale = np.array([1 / f, 1 / f, 1.0])
+        u, v = a * scale, b * scale
+        nu, nv = np.linalg.norm(u, axis=1), np.linalg.norm(v, axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            best = np.fmin(best, np.hypot((u * v).sum(axis=1) / (nu * nv), np.log(nu / nv)))
+    return best <= p["max_skew"]
+
+
+CORNERS = np.array([(-HALF, 0.0), (HALF, 0.0), (HALF, LENGTH), (-HALF, LENGTH)])
+
+
+def _possible(hs: np.ndarray, width: int, height: int, p: dict) -> np.ndarray:
+    """A whole court in front of a real camera: all corners ahead of it, seen from above, not folded or squashed to a line."""
+    at, depth = _project(hs, CORNERS)
+    edge = np.roll(at, -1, axis=1) - at
+    turn = edge[:, :, 0] * np.roll(edge, -1, axis=1)[:, :, 1] - edge[:, :, 1] * np.roll(edge, -1, axis=1)[:, :, 0]
+    ok = np.isfinite(hs).all(axis=(1, 2)) & np.isfinite(at).all(axis=(1, 2)) & ((depth > 0).all(axis=1) | (depth < 0).all(axis=1))
+    ok &= (np.abs(np.nan_to_num(at, nan=1e9) - [width / 2, height / 2]) < 6.0 * max(width, height)).all(axis=(1, 2))
+    ok &= (turn < 0).all(axis=1) & (np.linalg.norm(edge, axis=2) >= p["min_side_px"]).all(axis=1)
+    ok[ok] = _believable(hs[ok], width, height, p)
+    return ok
+
+
+def _candidates(lines: np.ndarray, width: int, height: int, p: dict) -> np.ndarray:
+    """Court -> picture for every pair of crossing line pairs that a real camera could see as a court."""
+    pairs = np.array(list(combinations(range(len(lines)), 2)))
+    if not len(pairs):
+        return np.zeros((0, 3, 3))
+    a, b = np.meshgrid(np.arange(len(pairs)), np.arange(len(pairs)), indexing="ij")
+    a, b = a.ravel(), b.ravel()
+    along, across = pairs[a], pairs[b]
+    ok = (along[:, :1] != across).all(axis=1) & (along[:, 1:] != across).all(axis=1)
+    along, across = along[ok], across[ok]
+
+    def meet(i, j):
+        v = np.cross(lines[i], lines[j])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return v[:, :2] / v[:, 2:]
+
+    quads = np.stack([meet(along[:, 0], across[:, 0]), meet(along[:, 1], across[:, 0]), meet(along[:, 1], across[:, 1]), meet(along[:, 0], across[:, 1])], axis=1)
+    big = 3.0 * max(width, height)
+    ok = np.isfinite(quads).all(axis=(1, 2)) & (np.abs(quads - [width / 2, height / 2]) < big).all(axis=(1, 2))
+    sides = np.linalg.norm(quads - np.roll(quads, 1, axis=1), axis=2)
+    edge = np.roll(quads, -1, axis=1) - quads
+    turn = edge[:, :, 0] * np.roll(edge, -1, axis=1)[:, :, 1] - edge[:, :, 1] * np.roll(edge, -1, axis=1)[:, :, 0]
+    ok &= (sides >= p["min_side_px"]).all(axis=1) & ((turn > 0).all(axis=1) | (turn < 0).all(axis=1))
+    quads, turn = quads[ok], turn[ok]
+    # seen from above, going round left-near, right-near, right-far, left-far turns one way only; otherwise swap the two lines along
+    swap = turn[:, 0] > 0
+    quads[swap] = quads[swap][:, [1, 0, 3, 2]]
+    base = _quad_homographies(quads)
+    out = []
+    ys = (0.0, *KITCHENS, LENGTH)
+    for x0, x1 in ((-HALF, HALF), (-HALF, 0.0), (0.0, HALF)):
+        for y0, y1 in combinations(ys, 2):
+            to_unit = np.array([[1 / (x1 - x0), 0, -x0 / (x1 - x0)], [0, 1 / (y1 - y0), -y0 / (y1 - y0)], [0, 0, 1]])
+            hs = base @ to_unit
+            out.append(hs[_possible(hs, width, height, p)])
+    return np.concatenate(out)
