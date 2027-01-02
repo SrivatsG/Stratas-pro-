@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from pbml.components import audio_contacts as ac
 from pbml.components import point_resets as pr
 
 NET = pr.NET_Y_M
@@ -54,3 +55,22 @@ def test_the_serving_side_still_waiting_does_not_hide_the_start_of_the_point():
     servers = _track([(0, 2.3), (20, 2.3), (24, 7.0), (45, 7.0), (50, 4.0), (60, 4.0)], far=False, name="b")
     breaks = pr.find_resets([_track(RETURNER), servers], 60.0)
     assert max(b["to_s"] for b in breaks) == pytest.approx(34.3, abs=1.0)
+
+
+def test_noise_between_two_points_no_longer_joins_them():
+    sounds = [{"t": float(t), "db": 30.0} for t in np.arange(5.0, 55.0, 1.0)]       # other courts never go quiet
+    merged, _ = ac.group_rallies(sounds, duration_s=60.0)
+    assert len(merged) == 1
+    breaks = pr.find_resets([_track(RETURNER)], 60.0)
+    rallies, stats = ac.group_rallies(sounds, duration_s=60.0, resets=breaks)
+    assert len(rallies) == 2 and stats["between_points"] >= 10
+    assert rallies[0]["end_s"] == pytest.approx(20.5, abs=1.2)
+    assert rallies[1]["start_s"] == pytest.approx(34.0, abs=1.2)
+
+
+def test_a_serve_seen_just_before_the_first_hit_starts_the_rally():
+    sounds = [{"t": float(t), "db": 30.0} for t in (36.5, 37.5, 38.5, 50.0, 51.0, 52.0)]
+    breaks = [{"from_s": 20.0, "to_s": 34.5, "ended": True, "serve": True}]
+    first, second = ac.group_rallies(sounds, duration_s=70.0, resets=breaks)[0]
+    assert first["start_s"] == pytest.approx(34.5)
+    assert second["start_s"] == pytest.approx(49.5)       # no serve seen: a little before its first hit
