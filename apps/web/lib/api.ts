@@ -15,7 +15,7 @@ export type Workspace = { id: string; name: string; owner_id: string; retention_
 export type Member = { user_id: string; name: string; email: string; role: string; since: string };
 export type RosterPlayer = { id: string; name: string; handedness: "R" | "L" | null; is_own: boolean; tier: number | null; notes: string | null; initials: string; matches: number };
 export type MatchPlayer = { id: string; player_id: string | null; name: string; position: number; initials: string; in_view: boolean };
-export type Stage = { status: "done" | "skipped" | "failed"; detail: string; warnings: string[] };
+export type Stage = { status: "done" | "skipped" | "failed" | "waiting"; detail: string; warnings: string[] };
 export type Run = {
   id: string; status: string; stage: string | null; progress: number; retrying: boolean; attempts: number | null; error: string | null;
   pipeline_version: string; model_versions: Record<string, string>; compute_seconds: number; gpu_seconds: number;
@@ -49,7 +49,7 @@ export type ShotEvent = {
   original: { shot_class?: ShotClass; timestamp_ms?: number } | null;
 };
 export type Rally = {
-  id: string; number: number; start_ms: number; end_ms: number; duration_ms: number; game: number | null; winner: Team | null;
+  id: string; number: number; start_ms: number; end_ms: number; duration_ms: number; game: number | null; winner: Team | null; winner_guessed: boolean;
   ended_by: "winner" | "error" | "unknown"; tags: string[]; bookmarked: boolean; confidence: number; provenance: Provenance;
   annotation_status: string; needs_review: boolean; original: { start_ms: number; end_ms: number } | null; events: ShotEvent[];
 };
@@ -98,7 +98,7 @@ export type Report = {
   generated_at: string; generated_by: string; workspace: string; match: Match; notice: string;
   lineage: { pipeline_version: string; model_versions: Record<string, string>; metric_version: string; schema_version: string; config_hash: string | null; run_id: string | null; input_sha256: string | null; processed_at: string | null };
   metrics: Metrics; insights: Insight[]; glossary: GlossaryMetric[];
-  rallies: { id: string; number: number; start_ms: number; end_ms: number; duration_ms: number; game: number | null; winner: Team | null; ended_by: string; tags: string[]; bookmarked: boolean; provenance: string; needs_review: boolean; shots: number }[];
+  rallies: { id: string; number: number; start_ms: number; end_ms: number; duration_ms: number; game: number | null; winner: Team | null; winner_guessed: boolean; ended_by: string; tags: string[]; bookmarked: boolean; provenance: string; needs_review: boolean; shots: number }[];
 };
 export type Profile = {
   player: RosterPlayer; kind: "singles" | "doubles"; kinds: Record<"singles" | "doubles", number>; included_matches: number; insufficient: boolean; note: string; metric_version: string;

@@ -95,7 +95,7 @@ function MatchReview() {
   }, [rallies, seek]);
   const setRallies = (next: Rally[]) => { ralliesQ.setData({ rallies: next }); reloadDerived(); void matchQ.reload(true); };
 
-  const shown = useMemo(() => rallies.filter((r) => filter === "All" ? true : filter === "Won" ? r.winner === "us" : filter === "Lost" ? r.winner === "them"
+  const shown = useMemo(() => rallies.filter((r) => filter === "All" ? true : filter === "Won" ? r.winner === "us" && !r.winner_guessed : filter === "Lost" ? r.winner === "them" && !r.winner_guessed
     : filter === "Review" ? r.needs_review : r.bookmarked), [rallies, filter]);
 
   if (matchQ.error) return <div className="db-page"><p className="form-error" role="alert">{matchQ.error}</p><Link className="btn small" href="/dashboard/matches">Back to matches</Link></div>;
@@ -112,6 +112,12 @@ function MatchReview() {
   const zones = values?.contact_zones[team];
   const sample = values?.sample;
   const inView = [...match.players.us, ...match.players.them].filter((p) => p.in_view).length;
+  const waiting = !active && live.run?.stages?.players?.status === "waiting";      // tracking is held back until the court is marked
+  const goMark = () => { setTab("Setup"); window.setTimeout(() => document.getElementById("mark-court")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80); };
+  const followAnyway = () => {
+    if (!window.confirm("Follow players without a marked court? People beside the court may be followed instead of the players, and court positions stay off.")) return;
+    void api.post(`/matches/${id}/runs`, { without_court: true }).then(reloadAll).catch((e) => setError((e as Error).message));
+  };
   const noPositions = match.camera_unsteady ? "Not available: the camera moves in this video, so court positions cannot be trusted. Details are in Setup." : null;
 
   const addRally = async () => {
@@ -165,8 +171,12 @@ function MatchReview() {
               <b>{live.run.retrying ? "Retrying after an error" : live.status === "queued" ? "Waiting in the queue" : `${STAGE_LABEL[live.run.stage ?? ""] ?? "Processing"}…`}</b>
               <div className="progress slim" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(live.run.progress * 100)} aria-label="Processing progress"><i style={{ width: `${live.run.progress * 100}%` }} /></div>
               <span className="mono small">{Math.round(live.run.progress * 100)}%</span>
+              {canEdit && !match.calibration && videoQ.data && <button className="btn small" onClick={goMark}>Mark the court while you wait</button>}
             </>
           ) : live.status === "draft" ? <><b>No video yet.</b><span>Add the video in Setup, or tag rallies and shots by hand against the clock.</span></>
+            : waiting ? <><b>{match.camera_unsteady ? "Did the camera stay still?" : "Mark the court to follow the players."}</b><span>{live.status_detail}</span>
+              {canEdit && <><button className="btn small primary" onClick={goMark}>{match.camera_unsteady ? "Open Setup" : "Mark the court"}</button>
+                <button className="btn small ghost" onClick={followAnyway}>Follow without the court</button></>}</>
             : <><b>{live.status === "failed" ? "Processing failed." : "Partly processed."}</b><span>{live.status_detail}</span>
               {live.status === "failed" && canEdit && <button className="btn small" onClick={() => void api.post(`/matches/${id}/runs`).then(reloadAll).catch((e) => setError((e as Error).message))}>Retry</button>}</>}
         </section>
@@ -263,7 +273,7 @@ function MatchReview() {
                   <span className="mono">{clock(r.duration_ms)}</span>
                   <span className="tag seqline">{r.bookmarked && <i className="star" aria-label="bookmarked">★</i>}{r.events.slice(0, 9).map((e) => e.shot_class).join(" › ") || "no shots tagged"}{r.events.length > 9 && " …"}{r.needs_review && <i className="flag">review</i>}{r.tags.map((t) => <i key={t} className="flag" title={t}>{shortTag(t)}</i>)}</span>
                   <span className="mono">{r.events.length}</span>
-                  <span className={`result ${r.winner ?? ""}`}>{r.winner === "us" ? "Won" : r.winner === "them" ? "Lost" : "—"}<small>{r.ended_by}</small></span>
+                  <span className={`result ${r.winner_guessed ? "" : r.winner ?? ""}`}>{r.winner === "us" ? "Won" : r.winner === "them" ? "Lost" : "—"}{r.winner_guessed && "?"}<small>{r.winner_guessed ? "guess, not counted" : r.ended_by}</small></span>
                   <span className={`mono conf ${r.provenance !== "model_candidate" ? "hi" : r.confidence < 0.7 ? "lo" : ""}`}>{r.provenance === "model_candidate" ? r.confidence.toFixed(2) : "✓"}</span>
                 </button>
               ))}

@@ -60,7 +60,7 @@ export default function Matches() {
         {data && matches.length === 0 && (
           <div className="empty-state">
             <h2 className="display">No matches yet</h2>
-            <p className="dim">Add a match and upload its video. Players are tracked automatically; you calibrate the court and tag or correct rallies and shots in the review workspace.</p>
+            <p className="dim">Add a match and upload its video. Mark the court once and the players are tracked automatically; you tag or correct rallies and shots in the review workspace.</p>
             {canEdit && <button className="btn primary" onClick={() => setOpen("new")}>+ New match</button>}
           </div>
         )}

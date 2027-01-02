@@ -54,15 +54,30 @@ def config_hash(settings: Settings) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
-def new_run(db: Session, match: Match, asset: Asset, settings: Settings, requested_by: str | None) -> ProcessingRun:
+def new_run(db: Session, match: Match, asset: Asset, settings: Settings, requested_by: str | None, without_court: bool = False) -> ProcessingRun:
+    """Queue the match. `without_court`: a person chose to follow players although the court is not marked."""
     run = ProcessingRun(match_id=match.id, asset_id=asset.id, status="queued", pipeline_version=PIPELINE_VERSION,
                         config_hash=config_hash(settings), input_sha256=asset.sha256, requested_by=requested_by,
-                        manifest={"stages": {}})
+                        manifest={"stages": {}, "without_court": without_court})
     db.add(run)
     db.flush()
     jobs.enqueue_run(db, run, settings.job_max_attempts)
     match.status, match.status_detail = "queued", None
     return run
+
+
+def waits_for_court(run: ProcessingRun | None) -> bool:
+    return run is not None and ((run.manifest or {}).get("stages") or {}).get("players", {}).get("status") == "waiting"
+
+
+def track_if_court_ready(db: Session, match: Match, settings: Settings, requested_by: str | None) -> ProcessingRun | None:
+    """Queue the player tracking that was held back, once the match has a court it can use. None when there is nothing to do."""
+    db.flush()
+    runs = list(db.execute(select(ProcessingRun).where(ProcessingRun.match_id == match.id).order_by(ProcessingRun.created_at.desc())).scalars())
+    if not runs or not waits_for_court(runs[0]) or runs[0].status in ("queued", "processing") or analytics.trusted_homography(db, match) is None:
+        return None
+    asset = db.get(Asset, runs[0].asset_id) if runs[0].asset_id else None
+    return new_run(db, match, asset, settings, requested_by) if asset is not None else None
 
 
 def decimate(points: list, hz: float) -> list:
@@ -266,12 +281,19 @@ def _summary(stages: dict, quality_warnings: list[str], calibrated: bool, camera
     # "proposed": an untrained stand-in found candidates (e.g. rallies from paddle sounds) that a person must check
     proposed = [s for s in finished if stages[s].get("proposed")]
     done = [s for s in finished if s not in proposed]
-    missing = [s for s in PERCEPTION_STAGES if s not in finished and not (s == "calibration" and (calibrated or camera_moves))]
-    if not missing and not proposed and not quality_warnings:
+    waiting = stages.get("players", {}).get("status") == "waiting"
+    missing = [s for s in PERCEPTION_STAGES if s not in finished and not (s == "calibration" and (calibrated or camera_moves or waiting))
+               and not (s == "players" and waiting)]
+    if not missing and not proposed and not quality_warnings and not waiting:
         return "completed", "All stages completed."
     parts = []
     names = {"calibration": "court calibration", "players": "player tracking", "ball": "ball tracking",
              "rallies": "rally detection", "shots": "shot detection"}
+    if waiting:
+        parts.append("Players are not followed yet: the camera seems to move, so a marked court would not fit every frame. In Setup, say so if it "
+                     "stayed still, or follow players without the court." if camera_moves else
+                     "Players are not followed yet: the marked court does not fit well enough. Mark it again in Setup." if calibrated else
+                     "Players are not followed yet: mark the court in Setup and tracking starts when you save it.")
     if done or calibrated:
         ready = [names[s] for s in done] + (["court calibration"] if calibrated and "calibration" not in done else [])
         parts.append("Done: " + ", ".join(dict.fromkeys(ready)) + ".")
@@ -280,7 +302,7 @@ def _summary(stages: dict, quality_warnings: list[str], calibrated: bool, camera
             {"rallies": "rallies", "shots": "shot times"}.get(s, names[s]) for s in proposed) + ".")
     if missing:
         hint = ("Name each player once in Setup; the other tracks, serves and returns follow." if proposed else
-                "Tag rallies and shots by hand in the review workspace." if camera_moves else
+                "Tag rallies and shots by hand in the review workspace." if camera_moves or calibrated or waiting else
                 "Calibrate the court and tag rallies and shots by hand in the review workspace.")
         parts.append("Not done automatically: " + ", ".join(names[s] for s in missing) + ". " + hint)
     if quality_warnings:
@@ -358,8 +380,10 @@ def process(ctx: WorkerContext, db: Session, job: Job) -> None:
             # 3. perception (court model, players, ball, rallies, shots)
             progress("calibration", 0.0, force=True)
             homography = analytics.trusted_homography(db, match)      # None when the camera moves: it would drop real players as "off court"
+            hold = {"wait_for_court": True} if homography is None and not run.manifest.get("without_court") else {}
             result = ctx.perception(video_path, models_file=ctx.settings.models_file, homography=homography, out_dir=work_dir / "out",
-                                    device=ctx.settings.device, progress=progress, max_players=max(1, len(match.players_in_view)), **part)
+                                    device=ctx.settings.device, progress=progress, max_players=max(1, len(match.players_in_view)),
+                                    singles=match.format == "singles", **part, **hold)
             if match.camera_unsteady:
                 stages = result["stages"]
                 stages["calibration"].update(status="skipped", detail="not used: the camera moves, so a court marked on one frame does not fit the others")
@@ -393,6 +417,7 @@ def process(ctx: WorkerContext, db: Session, job: Job) -> None:
         match.status, match.status_detail = status, detail
         audit(db, workspace_id=match.workspace_id, actor_id=None, action="run.finished", object_type="processing_run", object_id=run.id,
               detail={"status": status, "seconds": run.compute_seconds}, match_id=match.id)
+        track_if_court_ready(db, match, ctx.settings, run.requested_by)      # the court was marked while this was running
         db.commit()
     except PermanentFailure as exc:
         mark_failed(db, run.id, str(exc))

@@ -14,9 +14,11 @@ from sqlalchemy.orm import Session, undefer
 
 from .. import calibration as calib, naming, schemas, serializers, serving
 from ..analytics import service as analytics
+from ..config import Settings
 from ..db import utcnow
-from ..deps import attach_events, audit, current_user, get_db, match_for, membership
+from ..deps import attach_events, audit, current_user, get_db, get_settings, match_for, membership
 from ..models import BallTrack, Calibration, Correction, Event, Match, MatchPlayer, Rally, Track, User
+from ..pipeline import runner
 
 router = APIRouter(tags=["review"])
 
@@ -61,7 +63,9 @@ def get_calibration(match_id: str, user: User = Depends(current_user), db: Sessi
 
 
 @router.put("/matches/{match_id}/calibration")
-def put_calibration(match_id: str, body: schemas.CalibrationPut, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+def put_calibration(match_id: str, body: schemas.CalibrationPut, user: User = Depends(current_user), db: Session = Depends(get_db),
+                    settings: Settings = Depends(get_settings)) -> dict:
+    """Save the court. Player tracking that was waiting for it starts by itself."""
     match = match_for(db, user, match_id, "edit")
     try:
         fitted = calib.fit({k: list(v) for k, v in body.landmarks.items()}, body.image_width, body.image_height)
@@ -77,6 +81,7 @@ def put_calibration(match_id: str, body: schemas.CalibrationPut, user: User = De
     audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="calibration.saved", object_type="match", object_id=match.id,
           match_id=match.id, detail={"quality": fitted["quality"], "mean_m": fitted["mean_m"], "n_points": fitted["n_points"]})
     analytics.recompute(db, match)
+    runner.track_if_court_ready(db, match, settings, user.id)
     db.commit()
     return {"calibration": serializers.calibration(cal, calib.court_lines_image(cal.homography)), "fit": {
         "notes": fitted["notes"], "outliers": fitted["outliers"], "per_landmark": fitted["per_landmark"]}}
@@ -248,6 +253,11 @@ def update_rally(rally_id: str, body: schemas.RallyUpdate, user: User = Depends(
     if "tags" in sent and body.tags is not None and body.tags != rally.tags:
         changes["tags"] = (rally.tags, body.tags)
 
+    # Sending the guessed winner back, or verifying the rally as shown, confirms the guess: from now on it counts.
+    confirmed = "winner" not in changes and serving.guessed_winner(rally) and (bool(body.verified) or "winner" in sent)
+    if confirmed:
+        rally.tags = [t for t in (changes.pop("tags", (None, rally.tags))[1] or []) if t != serving.TAG_WINNER]
+        rally.original = {**(rally.original or {}), "winner_guess": rally.winner}
     recorded = {"start_ms", "end_ms", "winner", "ended_by"}   # corrections to what was inferred or labelled
     if "winner" in changes and "tags" not in changes:
         rally.tags = [t for t in rally.tags or [] if t not in serving.WINNER_TAGS]   # a person decided: nothing left to check
@@ -257,7 +267,7 @@ def update_rally(rally_id: str, body: schemas.RallyUpdate, user: User = Depends(
             _correct(db, match, user, "rally", rally.id, field, before, after, body.reason)
     if changes.keys() & recorded and rally.provenance == "model_candidate":
         rally.provenance = "coach_corrected"
-    if changes.keys() & recorded or body.verified:
+    if changes.keys() & recorded or body.verified or confirmed:
         if rally.provenance == "model_candidate":
             rally.provenance = "coach_verified"
         rally.annotation_status = "verified"
@@ -266,6 +276,9 @@ def update_rally(rally_id: str, body: schemas.RallyUpdate, user: User = Depends(
             # only verified, never changed: back to the model's untouched candidate, so a re-run may replace it
             rally.provenance = "model_candidate"
             rally.annotation_status = "needs_review"
+            if (rally.original or {}).get("winner_guess"):      # its winner is a guess again
+                rally.tags = [*(rally.tags or []), serving.TAG_WINNER]
+                rally.original = {k: v for k, v in rally.original.items() if k != "winner_guess"}
         else:
             rally.annotation_status = "unreviewed"
     if body.bookmarked is not None:
@@ -273,9 +286,9 @@ def update_rally(rally_id: str, body: schemas.RallyUpdate, user: User = Depends(
     if "start_ms" in changes or "end_ms" in changes:
         attach_events(db, match.id)
         naming.refresh_rally_inferences(db, match)
-    elif match.format == "singles" and changes.keys() & {"winner", "game"}:
+    elif match.format == "singles" and (confirmed or changes.keys() & {"winner", "game"}):
         naming.refresh_rally_inferences(db, match)      # the winner serves next
-    if changes or body.verified is not None:
+    if changes or confirmed or body.verified is not None:
         rally.updated_at = utcnow()
         audit(db, workspace_id=match.workspace_id, actor_id=user.id, action="rally.updated", object_type="rally", object_id=rally.id,
               match_id=match.id, detail={"fields": sorted(changes) or ["verified"]})

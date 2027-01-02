@@ -151,7 +151,7 @@ def match_report(match_id: str, record: bool = Query(False, description="write a
         "generated_at": iso(utcnow()), "generated_by": user.name, "workspace": workspace.name,
         "match": serializers.match_summary(match), "lineage": _lineage(db, match, metrics["metric_version"]),
         "metrics": metrics, "insights": insights,
-        "rallies": [{k: r[k] for k in ("id", "number", "start_ms", "end_ms", "duration_ms", "game", "winner", "ended_by", "tags",
+        "rallies": [{k: r[k] for k in ("id", "number", "start_ms", "end_ms", "duration_ms", "game", "winner", "winner_guessed", "ended_by", "tags",
                                         "bookmarked", "provenance", "needs_review")} | {"shots": len(r["events"])} for r in rallies],
         "glossary": [m for m in glossary.load_glossary()["metrics"] if m["id"] in used and m["id"] not in metrics["suppressed"]],
         "notice": "Analysis assistant, not a referee. Values are estimates from video; see caveats and sample sizes.",
@@ -181,10 +181,11 @@ def export_csv(match_id: str, kind: str, user: User = Depends(current_user), db:
              "schema_version": lineage["schema_version"]}
     if kind == "rallies":
         rows = [{**stamp, "rally": r["number"], "rally_id": r["id"], "start_ms": r["start_ms"], "end_ms": r["end_ms"],
-                 "duration_ms": r["duration_ms"], "game": r["game"], "winner": r["winner"] or "unknown", "ended_by": r["ended_by"],
+                 "duration_ms": r["duration_ms"], "game": r["game"], "winner": "unknown" if r["winner_guessed"] else r["winner"] or "unknown",
+                 "winner_guess": r["winner"] if r["winner_guessed"] else "", "ended_by": r["ended_by"],
                  "shots": len(r["events"]), "tags": "; ".join(r["tags"]), "confidence": r["confidence"], "provenance": r["provenance"],
                  "annotation_status": r["annotation_status"]} for r in rallies]
-        columns = ["match_id", "rally", "rally_id", "start_ms", "end_ms", "duration_ms", "game", "winner", "ended_by", "shots", "tags",
+        columns = ["match_id", "rally", "rally_id", "start_ms", "end_ms", "duration_ms", "game", "winner", "winner_guess", "ended_by", "shots", "tags",
                    "confidence", "provenance", "annotation_status", "pipeline_version", "metric_version", "schema_version"]
     else:
         rows = []

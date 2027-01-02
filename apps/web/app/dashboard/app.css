@@ -190,6 +190,8 @@ div.eyebrow { margin: 0; }
 .calib-absent { margin: 0 0 10px; } .calib-absent::first-letter { text-transform: uppercase; }
 .who-why { color: var(--orange-300); }
 .singles-tip { margin: 0 0 12px; }
+.winner-guess { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 12px; padding: 10px 12px; border: 1px dashed var(--orange-400); border-radius: 10px; color: var(--ivory-200); }
+.winner-guess span { flex: 1 1 240px; }
 .person .filters { margin: 0 0 12px; }
 /* What the camera sees */
 .camview-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; }
@@ -238,6 +240,7 @@ div.eyebrow { margin: 0; }
 .stages li i { width: 8px; height: 8px; border-radius: 50%; background: var(--midnight-600); align-self: center; }
 .stages .st-done i { background: var(--lime-400); }
 .stages .st-skipped i { background: transparent; border: 1.5px solid var(--ivory-400); }
+.stages .st-waiting i { background: transparent; border: 1.5px solid var(--orange-400); }
 .stages .st-failed i { background: var(--ivory-50); border-radius: 1px; }
 .stages b { font-weight: 600; color: var(--text); }
 .stages em { font-style: normal; font-size: 10px; color: var(--text-dim); }

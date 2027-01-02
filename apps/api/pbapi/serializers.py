@@ -5,6 +5,7 @@ from __future__ import annotations
 from .db import iso
 from .models import (Asset, AuditLog, Calibration, Correction, Event, Insight, Match, Membership, Player, ProcessingRun, Rally, Track,
                      User, Workspace)
+from .serving import guessed_winner
 from .storage import LIBRARY
 
 
@@ -112,7 +113,7 @@ def event(e: Event, hitter: str | None = None) -> dict:
 def rally(r: Rally, number: int, events: list[dict]) -> dict:
     return {
         "id": r.id, "number": number, "start_ms": r.start_ms, "end_ms": r.end_ms, "duration_ms": r.end_ms - r.start_ms, "game": r.game,
-        "winner": r.winner, "ended_by": r.ended_by, "tags": r.tags or [], "bookmarked": r.bookmarked, "confidence": r.confidence,
+        "winner": r.winner, "winner_guessed": guessed_winner(r), "ended_by": r.ended_by, "tags": r.tags or [], "bookmarked": r.bookmarked, "confidence": r.confidence,
         "provenance": r.provenance, "annotation_status": r.annotation_status, "original": r.original, "model_version": r.model_version,
         "needs_review": r.annotation_status == "needs_review" or any(e["annotation_status"] == "needs_review" for e in events),
         "events": events,

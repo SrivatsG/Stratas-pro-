@@ -54,7 +54,7 @@ def rallies_of(coach, mid: str) -> list[dict]:
 
 def test_marking_winners_fills_in_servers_and_hitters(coach, perception, worker, tmp_path):
     m = singles_match(coach, perception, worker, tmp_path)
-    assert perception.max_players == [2]
+    assert perception.max_players == [2] and perception.singles == [True]
     us, them = m["players"]["us"][0]["id"], m["players"]["them"][0]["id"]
     first, second, third = rallies_of(coach, m["id"])
     assert all(e["hitter_id"] is None for e in first["events"])
@@ -118,6 +118,7 @@ def test_doubles_is_left_to_its_own_rules(coach, perception, worker, video):
     perception.result = perception_result(4, rallies, events)
     coach.upload(m["id"], video)
     worker.run_once()
+    assert perception.singles == [False]
     first = rallies_of(coach, m["id"])[0]
     out = coach.patch(f"/rallies/{first['id']}", {"winner": "us"}).json()["rallies"]
     assert all(e["hitter_id"] is None for r in out for e in r["events"])

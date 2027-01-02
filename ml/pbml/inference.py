@@ -386,8 +386,13 @@ def _shift(result: dict, by_ms: int) -> None:
 
 def run_video(video_path: Path, *, models_file: Path | None = None, models: dict | None = None, homography: list | None = None,
               out_dir: Path, device: str = "auto", progress: Progress | None = None, max_players: int | None = None,
-              window: tuple[int, int | None] | None = None) -> dict:
+              window: tuple[int, int | None] | None = None, wait_for_court: bool = False, singles: bool = False) -> dict:
     """Run every configured stage on one video, or on the part of it inside `window` (start_ms, end_ms).
+
+    With `wait_for_court`, players are not followed unless the court is known (given, or found by the court model):
+    without it the people seen longest are followed, and in a crowd those are spectators. The stage says "waiting".
+
+    `singles`: rallies are then read from the sound alone, because singles players often stay at the baseline.
 
     Times in the result are times in the file. The artifact files count from the start of the window,
     which inference.json records. See the module docstring for the result."""
@@ -443,7 +448,9 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
         # 2. players
         report("players", 0.0)
         tracks: list[dict] = []
-        if models.get("player_detection"):
+        if models.get("player_detection") and h is None and wait_for_court:
+            stages["players"].update(status="waiting", detail="waiting for the court to be marked, to tell players from people beside it")
+        elif models.get("player_detection"):
             version = version_of("player_detection", models["player_detection"])
             if models.get("player_tracking"):
                 version += " + " + version_of("player_tracking", models["player_tracking"])
@@ -547,7 +554,8 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
             t0 = time.monotonic()
             try:
                 # calibrated tracks let it push rally ends on while play still looks live
-                rallies, events, info = audio_contacts.detect(video.path, tracks=records if h is not None else None, window=window)
+                rallies, events, info = audio_contacts.detect(video.path, tracks=records if h is not None else None, window=window,
+                                                                singles=singles)
             except Exception as exc:  # noqa: BLE001 - no audio is common (muted exports); not a failure of the run
                 stages["rallies"]["detail"] = stages["shots"]["detail"] = f"{reason}; paddle sounds not usable ({exc})"
             else:
@@ -555,6 +563,7 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
                 spent = time.monotonic() - t0
                 rally_note = (f"; {info['ends_extended']} ends pushed on while play still looked live"
                               if info["live_play"] else "; rally ends not checked against player movement (needs a calibration)")
+                rally_note += f"; {info['resets']} breaks between points seen in the movement" if info["resets"] else ""
                 rally_note += f"; {info['tagged_two_points']} tagged to check for two points" if info["tagged_two_points"] else ""
                 for name, what, note in (("rallies", f"{info['rallies']} rally candidates", rally_note),
                                          ("shots", f"{info['hits']} shot-time candidates", "")):

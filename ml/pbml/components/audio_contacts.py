@@ -12,12 +12,15 @@ mean end error 1.1 s -> 0.9 s, ends more than 0.75 s early 8 -> 1, ends more tha
 of 5 ends that were clearly cut short, 3 now reach the real end. Tuned and measured on the same
 match, so treat these numbers as optimistic.
 
-What it cannot do: tell two points apart when the reset between them is short and noisy (the ball
-being picked up and bounced sounds and moves like play), join a point that a long quiet dink
-exchange split in two, or find a serve from player positions (tried; with patchy tracking of the
-far pair it found 12 of 40). Rallies with a long silence inside are tagged so a person checks them
-for two points; on that match this caught all 3 merged points, with 6 false alarms. Rallies touching
-the start or end of the file are tagged too: a camera that splits recordings into files cuts points
+Since 0.4, in doubles with calibrated tracks, the breaks between points come from the players as well
+(`point_resets`): sounds while somebody waits for the next serve are left out, so points no longer run
+together where other courts keep making noise. On one tournament clip (237 s, 8 rallies read from the
+frames) 6 of 8 rallies were found with 4 extra, where sound alone found none of them and merged most.
+
+What it cannot do: tell two points apart when nobody is seen walking back to the baseline, find a rally
+of two or three hits inside a longer break, or join a point that a long quiet dink exchange split in
+two. Rallies with a long silence inside are tagged so a person checks them for two points; on GP020273
+this caught all 3 merged points, with 6 false alarms (before 0.4). Rallies touching the start or end of the file are tagged too: a camera that splits recordings into files cuts points
 in half.
 
 Bounces inside a rally are told from hits by their sound: a paddle hit is louder, starts more sharply and has
@@ -36,7 +39,9 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "audio-onset-0.3"
+from . import point_resets
+
+VERSION = "audio-onset-0.4"
 NET_Y_M = 13.4112 / 2
 DEFAULTS = {
     "band_hz": (3000, 16000),
@@ -62,6 +67,8 @@ DEFAULTS = {
     "extend_pad_s": 0.5,
     "next_rally_margin_s": 2.0, # never within this of the next rally's first hit
     "check_gap_s": 3.5,         # a silence this long inside a rally: tag it to be checked for two points
+    "reset_slack_s": 0.5,       # hits this close to either end of a break between points still count
+    "serve_seen_s": 3.0,        # a serve seen in the movement this long before the first hit starts the rally
     "edge_s": 1.5,              # a rally this close to the start or end of the file: tag it as cut off
 }
 TAG_TWO_POINTS = "check: maybe two points"
@@ -209,20 +216,26 @@ def live_play(sounds: list[dict], tracks: list[dict] | None, duration_s: float, 
 
 
 def group_rallies(sounds: list[dict], params: dict | None = None, live: np.ndarray | None = None,
-                  duration_s: float | None = None) -> tuple[list[dict], dict]:
+                  duration_s: float | None = None, resets: list[dict] | None = None) -> tuple[list[dict], dict]:
     """Rallies [{"start_s", "end_s", "hits": [{"t", "db"}], "tags": [...]}] and counts of what was dropped.
 
-    `sounds` may include quieter sounds; only those >= min_db are hits. `live` is live_play()'s output.
+    `sounds` may include quieter sounds; only those >= min_db are hits. `live` is live_play()'s output, and
+    `resets` point_resets.find_resets()'s: sounds while the players wait for the next serve are not hits.
     """
     p = {**DEFAULTS, **(params or {})}
     s = [x for x in sounds if x["db"] >= p["min_db"]]
     keep = [x for i, x in enumerate(s)
             if not (i + 1 < len(s) and s[i + 1]["t"] - x["t"] <= p["bounce_before_hit_s"] and s[i + 1]["db"] > x["db"])]
     stats = {"sounds": len(s), "bounce_before_hit": len(s) - len(keep), "serve_bounces": 0, "lone": 0,
-             "ends_extended": 0, "tagged_two_points": 0}
+             "ends_extended": 0, "tagged_two_points": 0, "resets": len(resets or []), "between_points": 0}
+    breaks = [(r["from_s"] + p["reset_slack_s"], r["to_s"] - p["reset_slack_s"]) for r in resets or []]
+    if breaks:
+        playing = [x for x in keep if not any(a < x["t"] < b for a, b in breaks)]
+        stats["between_points"] = len(keep) - len(playing)
+        keep = playing
     groups, cur = [], []
     for x in keep:
-        if cur and x["t"] - cur[-1]["t"] > p["rally_gap_s"]:
+        if cur and (x["t"] - cur[-1]["t"] > p["rally_gap_s"] or any(cur[-1]["t"] <= (a + b) / 2 <= x["t"] for a, b in breaks)):
             groups.append(cur)
             cur = []
         cur.append(x)
@@ -242,13 +255,15 @@ def group_rallies(sounds: list[dict], params: dict | None = None, live: np.ndarr
         kept_groups.append(g)
 
     step = p["live_step_s"]
-    rallies = []
+    rallies, previous = [], -np.inf
+    serves = [r["to_s"] for r in resets or [] if r["serve"]]
     for k, g in enumerate(kept_groups):
         first, last = g[0]["t"], g[-1]["t"]
-        end = last + p["tail_s"]
+        over = min((a for a, _ in breaks if a >= last), default=None)       # when the players walked back
+        end = last + p["tail_s"] if over is None else min(last + p["tail_s"], max(last, over))
         if live is not None:
             nxt = kept_groups[k + 1][0]["t"] if k + 1 < len(kept_groups) else (duration_s or last + 60.0)
-            cap = min(last + p["extend_max_s"], nxt - p["next_rally_margin_s"])
+            cap = min(last + p["extend_max_s"], nxt - p["next_rally_margin_s"], *([over] if over is not None else []))
             t = end
             while t < cap and live[min(len(live) - 1, int(t / step))]:
                 t += step
@@ -256,26 +271,30 @@ def group_rallies(sounds: list[dict], params: dict | None = None, live: np.ndarr
             if pushed > end + 0.05:
                 stats["ends_extended"] += 1
                 end = pushed
+        serve = max((t for t in serves if previous < t <= first + p["reset_slack_s"]), default=None)
+        start = first - p["lead_s"] if serve is None or first - serve > p["serve_seen_s"] else min(first - p["lead_s"], serve)
         tags = []
         gaps = [b["t"] - a["t"] for a, b in zip(g, g[1:])]
         if gaps and max(gaps) >= p["check_gap_s"]:
             tags.append(TAG_TWO_POINTS)
             stats["tagged_two_points"] += 1
-        if first - p["lead_s"] <= p["edge_s"]:
+        if start <= p["edge_s"]:
             tags.append(TAG_CUT_START)
         if duration_s is not None and end >= duration_s - p["edge_s"]:
             tags.append(TAG_CUT_END)
         if duration_s is not None:
             end = min(end, duration_s)
-        rallies.append({"start_s": max(0.0, first - p["lead_s"]), "end_s": end, "hits": g, "tags": tags})
+        rallies.append({"start_s": max(0.0, start), "end_s": end, "hits": g, "tags": tags})
+        previous = last
     return rallies, stats
 
 
 def detect(video_path: Path, params: dict | None = None, tracks: list[dict] | None = None,
-           window: tuple[int, int | None] | None = None) -> tuple[list[dict], list[dict], dict]:
+           window: tuple[int, int | None] | None = None, singles: bool = False) -> tuple[list[dict], list[dict], dict]:
     """(rallies, events, info) in the inference result format. All candidates; confidence stays under review level.
 
-    `tracks`: calibrated track records (court positions); without them rally ends are not extended.
+    `tracks`: calibrated track records (court positions); without them only the sounds place the rallies.
+    `singles`: players often stay at the baseline, so their movement does not show where points end.
     `window`: (start_ms, end_ms) of the file to listen to; times then count from its start, as the tracks' do.
     """
     p = {**DEFAULTS, **(params or {})}
@@ -287,7 +306,8 @@ def detect(video_path: Path, params: dict | None = None, tracks: list[dict] | No
     duration_s = len(x) / rate
     sounds = find_sounds(x, rate, {**p, "min_db": min(p["quiet_db"], p["min_db"])})
     live = live_play(sounds, tracks, duration_s, p)
-    groups, stats = group_rallies(sounds, p, live, duration_s)
+    resets = None if singles else point_resets.find_resets(tracks, duration_s)
+    groups, stats = group_rallies(sounds, p, live, duration_s, resets)
     stats["bounces_by_sound"] = drop_bounces(groups, p)
     rallies, events = [], []
     for g in groups:

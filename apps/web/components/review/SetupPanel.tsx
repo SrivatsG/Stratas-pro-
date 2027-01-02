@@ -54,7 +54,7 @@ export default function SetupPanel({ match, videoUrl, playhead, calibration, lan
 
       <CameraView match={match} canEdit={canEdit} busy={busy} act={act} />
 
-      <article className="panel span-12">
+      <article className="panel span-12" id="mark-court">
         <header><p className="eyebrow">1 · Court calibration{match.camera_unsteady ? " · not needed, the camera moves" : ""}</p><span className="chip">{calibration ? `${calibration.quality} · ${calibration.source}` : "not calibrated"}</span></header>
         <CalibrationEditor key={match.id} oneSide={match.view === "one_side"} matchId={match.id} videoUrl={videoUrl} playhead={playhead} calibration={calibration} landmarks={landmarks}
           canEdit={canEdit} onSaved={() => onChanged()} />

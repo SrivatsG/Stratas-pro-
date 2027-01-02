@@ -133,7 +133,7 @@ export default function ReportPage() {
             <table>
               <thead><tr><th>Rally</th><th>Time in video</th><th>Length</th><th>Shots</th><th>Result</th></tr></thead>
               <tbody>{bookmarked.map((r) => <tr key={r.id}><td>#{r.number}</td><td>{clock(r.start_ms)}–{clock(r.end_ms)}</td><td>{clock(r.duration_ms)}</td><td>{r.shots}</td>
-                <td>{r.winner === "us" ? "Won" : r.winner === "them" ? "Lost" : "—"} · {r.ended_by}</td></tr>)}</tbody>
+                <td>{r.winner_guessed ? "Not confirmed" : r.winner === "us" ? "Won" : r.winner === "them" ? "Lost" : "—"} · {r.ended_by}</td></tr>)}</tbody>
             </table>
           </section>
         )}
