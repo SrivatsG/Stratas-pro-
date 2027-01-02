@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 from pbml import court
+from pbml.components import court_lines
 
 GOOD_M, FAIR_M = 0.15, 0.40      # mean landmark error on the court plane
 MIN_POINTS_FOR_GOOD = 6          # with only 4 points the fit is exact, so its error cannot be measured
@@ -64,6 +65,21 @@ def fit(landmarks: dict[str, list[float]], width: int, height: int) -> dict:
         "max_px": round(float(px.max()), 2), "mean_m": round(mean_m, 3), "quality": quality, "outliers": outliers, "notes": notes,
         "per_landmark": {n: {"px": round(float(px[i]), 2), "m": round(float(metres[i]), 3)} for i, n in enumerate(names)},
     }
+
+
+def suggestion(match, found: dict | None) -> dict | None:
+    """The court the last run found from its painted lines, for a coach to check.
+
+    When only one side of the net was filmed, that side is "near", so the court is turned round if more of its far half shows."""
+    if not found or match.camera_unsteady:
+        return None
+    landmarks, homography = found["landmarks"], found["homography"]
+    near, far = (sum(name.startswith(side) for name in landmarks) for side in ("near_", "far_"))
+    if match.view == "one_side" and far > near:
+        landmarks = {court.TURNED_ROUND[name]: at for name, at in landmarks.items()}
+        homography = court_lines.turned_round(np.asarray(homography)).tolist()
+    return {"landmarks": landmarks, "lines": court_lines_image(homography), "image_width": found["image_width"],
+            "image_height": found["image_height"], "frame_ms": found["frame_ms"], "agree": found["agree"], "frames": found["frames"]}
 
 
 def court_lines_image(homography: list, samples: int = 2) -> list[list[list[float]]]:

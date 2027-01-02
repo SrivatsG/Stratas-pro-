@@ -275,7 +275,8 @@ def _store_perception(db: Session, ctx: WorkerContext, match: Match, run: Proces
                      filename=name, size_bytes=path.stat().st_size, status="validated"))
 
 
-def _summary(stages: dict, quality_warnings: list[str], calibrated: bool, camera_moves: bool = False) -> tuple[str, str]:
+def _summary(stages: dict, quality_warnings: list[str], calibrated: bool, camera_moves: bool = False,
+             court_found: bool = False) -> tuple[str, str]:
     """Final run status and the sentence the dashboard shows next to it."""
     finished = [s for s in PERCEPTION_STAGES if stages.get(s, {}).get("status") == "done"]
     # "proposed": an untrained stand-in found candidates (e.g. rallies from paddle sounds) that a person must check
@@ -293,6 +294,7 @@ def _summary(stages: dict, quality_warnings: list[str], calibrated: bool, camera
         parts.append("Players are not followed yet: the camera seems to move, so a marked court would not fit every frame. In Setup, say so if it "
                      "stayed still, or follow players without the court." if camera_moves else
                      "Players are not followed yet: the marked court does not fit well enough. Mark it again in Setup." if calibrated else
+                     "Players are not followed yet: a court was found from its lines. Check it in Setup and tracking starts when you save it." if court_found else
                      "Players are not followed yet: mark the court in Setup and tracking starts when you save it.")
     if done or calibrated:
         ready = [names[s] for s in done] + (["court calibration"] if calibrated and "calibration" not in done else [])
@@ -401,6 +403,9 @@ def process(ctx: WorkerContext, db: Session, job: Job) -> None:
             run.model_versions = versions
             run.gpu_seconds = float(result.get("gpu_seconds") or 0.0)
             run.manifest = {**run.manifest, "device": result.get("device", "cpu"), "model_versions": versions}
+            if result.get("court_suggestion"):
+                run.manifest = {**run.manifest, "court_suggestion": {**result["court_suggestion"], "image_width": result["video"]["width"],
+                                                                     "image_height": result["video"]["height"]}}
             db.commit()
 
             # 4. analytics
@@ -411,7 +416,8 @@ def process(ctx: WorkerContext, db: Session, job: Job) -> None:
                     time.monotonic() - t0, metric_version=snapshot.metric_version)
 
         calibrated = analytics.active_calibration(db, match.id) is not None and not match.camera_unsteady
-        status, detail = _summary(run.manifest["stages"], quality["warnings"] + info["warnings"], calibrated, match.camera_unsteady)
+        status, detail = _summary(run.manifest["stages"], quality["warnings"] + info["warnings"], calibrated, match.camera_unsteady,
+                                  bool(run.manifest.get("court_suggestion")))
         run.status, run.stage, run.progress, run.finished_at = status, None, 1.0, utcnow()
         run.compute_seconds = round(time.monotonic() - started, 2)
         match.status, match.status_detail = status, detail

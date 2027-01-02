@@ -17,7 +17,7 @@ from ..analytics import service as analytics
 from ..config import Settings
 from ..db import utcnow
 from ..deps import attach_events, audit, current_user, get_db, get_settings, match_for, membership
-from ..models import BallTrack, Calibration, Correction, Event, Match, MatchPlayer, Rally, Track, User
+from ..models import BallTrack, Calibration, Correction, Event, Match, MatchPlayer, ProcessingRun, Rally, Track, User
 from ..pipeline import runner
 
 router = APIRouter(tags=["review"])
@@ -58,7 +58,12 @@ def _rally_list(db: Session, match: Match) -> list[dict]:
 def get_calibration(match_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
     match = match_for(db, user, match_id)
     cal = analytics.active_calibration(db, match.id)
+    found = None
+    if cal is None:
+        manifests = db.execute(select(ProcessingRun.manifest).where(ProcessingRun.match_id == match.id).order_by(ProcessingRun.created_at.desc())).scalars()
+        found = next((m["court_suggestion"] for m in manifests if m and m.get("court_suggestion")), None)
     return {"calibration": serializers.calibration(cal, calib.court_lines_image(cal.homography) if cal.homography else None) if cal else None,
+            "suggestion": calib.suggestion(match, found),
             "landmarks": calib.landmark_definitions()}
 
 
