@@ -13,7 +13,7 @@ import Momentum from "@/components/review/Momentum";
 import RallyPanel from "@/components/review/RallyPanel";
 import SetupPanel from "@/components/review/SetupPanel";
 import VideoReview, { type ReviewHandle } from "@/components/review/VideoReview";
-import { api, type Asset, type Calibration, type Insight, type Landmark, type Match, type MatchGroup, type Metrics, type Rally, type Run, type Team, type Track } from "@/lib/api";
+import { api, type Asset, type Calibration, type CourtSuggestion, type Insight, type Landmark, type Match, type MatchGroup, type Metrics, type Rally, type Run, type Team, type Track } from "@/lib/api";
 import { CAMERA_LABEL, FORMAT_LABEL, STAGE_LABEL, clock, shortDate, shortTag } from "@/lib/format";
 import { useLoad } from "@/lib/useLoad";
 
@@ -45,7 +45,7 @@ function MatchReview() {
   const metricsQ = useLoad<Metrics>(`/matches/${id}/metrics`);
   const insightsQ = useLoad<Insight[]>(`/matches/${id}/insights`);
   const tracksQ = useLoad<Track[]>(`/matches/${id}/tracks`);
-  const calQ = useLoad<{ calibration: Calibration | null; landmarks: Landmark[] }>(`/matches/${id}/calibration`);
+  const calQ = useLoad<{ calibration: Calibration | null; suggestion: CourtSuggestion | null; landmarks: Landmark[] }>(`/matches/${id}/calibration`);
   const videoQ = useLoad<{ url: string; asset: Asset }>(match?.asset ? `/matches/${id}/video` : null);
 
   const groupQ = useLoad<MatchGroup>(match?.group ? `/groups/${match.group.id}` : null);
@@ -174,8 +174,8 @@ function MatchReview() {
               {canEdit && !match.calibration && videoQ.data && <button className="btn small" onClick={goMark}>Mark the court while you wait</button>}
             </>
           ) : live.status === "draft" ? <><b>No video yet.</b><span>Add the video in Setup, or tag rallies and shots by hand against the clock.</span></>
-            : waiting ? <><b>{match.camera_unsteady ? "Did the camera stay still?" : "Mark the court to follow the players."}</b><span>{live.status_detail}</span>
-              {canEdit && <><button className="btn small primary" onClick={goMark}>{match.camera_unsteady ? "Open Setup" : "Mark the court"}</button>
+            : waiting ? <><b>{match.camera_unsteady ? "Did the camera stay still?" : calQ.data?.suggestion ? "We found a court. Check it to follow the players." : "Mark the court to follow the players."}</b><span>{live.status_detail}</span>
+              {canEdit && <><button className="btn small primary" onClick={goMark}>{match.camera_unsteady ? "Open Setup" : calQ.data?.suggestion ? "Check the court" : "Mark the court"}</button>
                 <button className="btn small ghost" onClick={followAnyway}>Follow without the court</button></>}</>
             : <><b>{live.status === "failed" ? "Processing failed." : "Partly processed."}</b><span>{live.status_detail}</span>
               {live.status === "failed" && canEdit && <button className="btn small" onClick={() => void api.post(`/matches/${id}/runs`).then(reloadAll).catch((e) => setError((e as Error).message))}>Retry</button>}</>}
@@ -360,7 +360,7 @@ function MatchReview() {
       </div>
 
       {tab === "Setup" && (
-        <SetupPanel match={live} videoUrl={videoQ.data?.url ?? null} playhead={time} calibration={calQ.data?.calibration ?? null} landmarks={calQ.data?.landmarks ?? []}
+        <SetupPanel match={live} videoUrl={videoQ.data?.url ?? null} playhead={time} calibration={calQ.data?.calibration ?? null} suggestion={calQ.data?.suggestion ?? null} landmarks={calQ.data?.landmarks ?? []}
           tracks={tracksQ.data ?? []} canEdit={canEdit} isOwner={isOwner} onChanged={reloadAll} onSeek={(ms) => seek(ms)} />
       )}
     </div>

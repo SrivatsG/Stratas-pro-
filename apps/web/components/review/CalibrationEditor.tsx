@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { COURT } from "@/components/review/CourtMap";
-import { api, type Calibration, type Landmark } from "@/lib/api";
+import { api, type Calibration, type CourtSuggestion, type Landmark } from "@/lib/api";
 import { clock, dateTime } from "@/lib/format";
 
 type Fit = { notes: string[]; outliers: string[]; per_landmark: Record<string, { px: number; m: number }> };
-type Props = { matchId: string; videoUrl: string | null; playhead: number; calibration: Calibration | null; landmarks: Landmark[]; canEdit: boolean; oneSide: boolean; onSaved: (c: Calibration) => void };
+type Props = { matchId: string; videoUrl: string | null; playhead: number; calibration: Calibration | null; suggestion: CourtSuggestion | null; landmarks: Landmark[]; canEdit: boolean; oneSide: boolean; onSaved: (c: Calibration) => void };
 
 const QUALITY: Record<string, string> = {
   good: "Good: positions are reliable to about 15 cm.", fair: "Fair: positions are approximate. Add or fix landmarks to improve it.",
@@ -14,8 +14,9 @@ const QUALITY: Record<string, string> = {
 };
 
 /** Mark court landmarks on a frame of the video. Four are enough to fit; six or more give a measured quality.
- *  A landmark outside the picture is marked as such, so nobody has to guess where it would be. */
-export default function CalibrationEditor({ matchId, videoUrl, playhead, calibration: stored, landmarks: all, canEdit, oneSide, onSaved }: Props) {
+ *  A landmark outside the picture is marked as such, so nobody has to guess where it would be.
+ *  When the lines were found automatically they are filled in as a start, and count only once somebody saves them. */
+export default function CalibrationEditor({ matchId, videoUrl, playhead, calibration: stored, suggestion, landmarks: all, canEdit, oneSide, onSaved }: Props) {
   const [own, setOwn] = useState<Calibration | null>(null);      // our own save, shown at once while the page reloads
   const calibration = own && (!stored || own.created_at > stored.created_at) ? own : stored;
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -32,6 +33,7 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [suggested, setSuggested] = useState(false);            // the points on screen are the automatic ones, untouched
 
   // The court was calibrated elsewhere (a new processing run): start from that. Our own save keeps its result on screen.
   useEffect(() => {
@@ -40,6 +42,17 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
     setPoints(calibration.landmarks); setFit(null); setDirty(false);
     setAbsent(new Set(all.map((l) => l.name).filter((n) => !(n in calibration.landmarks))));
   }, [calibration, all]);
+  const fillIn = (s: CourtSuggestion) => {
+    setPoints(s.landmarks); setFit(null); setDirty(true); setSuggested(true);
+    setAbsent(new Set());      // a point that is missing was not seen, which does not mean it is outside the picture
+    setFrameMs(s.frame_ms);
+  };
+  const offered = useRef(false);
+  useEffect(() => {      // only into an empty editor: never over somebody's own points
+    if (!suggestion || calibration || !canEdit || offered.current || dirty || Object.keys(points).length) return;
+    offered.current = true;
+    fillIn(suggestion);
+  });
   useEffect(() => { if (videoRef.current) videoRef.current.currentTime = frameMs / 1000; }, [frameMs]);
 
   const place = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -48,7 +61,7 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
     const x = ((e.clientX - box.left) / box.width) * size.w, y = ((e.clientY - box.top) / box.height) * size.h;
     const next = { ...points, [active]: [Math.round(x * 10) / 10, Math.round(y * 10) / 10] as [number, number] };
     setPoints(next);
-    setDirty(true);
+    setDirty(true); setSuggested(false);
     const seen = new Set(absent); seen.delete(active); setAbsent(seen);
     advance(next, seen);
   };
@@ -57,7 +70,7 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
     const following = [...order.slice(order.indexOf(active) + 1), ...order].find((n) => !(n in placed) && !gone.has(n));
     if (following) setActive(following);
   };
-  const drop = (name: string) => { const next = { ...points }; delete next[name]; setPoints(next); setDirty(true); return next; };
+  const drop = (name: string) => { const next = { ...points }; delete next[name]; setPoints(next); setDirty(true); setSuggested(false); return next; };
   const notInPicture = () => {
     const gone = new Set(absent).add(active);
     setAbsent(gone);
@@ -71,7 +84,7 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
         { landmarks: points, image_width: size.w, image_height: size.h, frame_ms: frameMs });
       savedId.current = out.calibration.id;
       setOwn(out.calibration);
-      setFit(out.fit); setError(null); setDirty(false);
+      setFit(out.fit); setError(null); setDirty(false); setSuggested(false);
       onSaved(out.calibration);
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
@@ -82,10 +95,12 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
   const label = (name: string) => name.replaceAll("_", " ");
   const status = !canEdit ? "Your role can view this but not change it."
     : count < 4 ? `Mark ${4 - count} more point${count === 3 ? "" : "s"} to save. Six or more is better.`
+      : suggested ? "Found automatically and not saved yet. If the lines sit on your court, save it. If not, move the points that are off, or clear them all."
       : dirty ? "Not saved yet."
         : calibration ? `Saved ${dateTime(calibration.created_at)}. Move or add a point to save again.` : "Nothing to save yet.";
-  const lines = !dirty && calibration?.lines && size ? calibration.lines : null;
-  const kx = calibration && size ? size.w / calibration.image_width : 1, ky = calibration && size ? size.h / calibration.image_height : 1;
+  const shown = suggested ? suggestion : dirty ? null : calibration;      // whose lines to draw: they belong to untouched points
+  const lines = size && shown?.lines ? shown.lines : null;
+  const kx = shown && size ? size.w / shown.image_width : 1, ky = shown && size ? size.h / shown.image_height : 1;
   // Mini court: which landmark is which.
   const mx = (x: number) => 14 + ((x + COURT.half) / (2 * COURT.half)) * 92, my = (y: number) => 206 - (y / COURT.length) * 192;
 
@@ -118,7 +133,8 @@ export default function CalibrationEditor({ matchId, videoUrl, playhead, calibra
           <div className="calib-bar">
             <span className="mono small dim">Frame at {clock(frameMs, true)}</span>
             <button className="btn small ghost" onClick={() => setFrameMs(Math.round(playhead))}>Use the player&rsquo;s current frame</button>
-            <button className="btn small ghost" onClick={() => { setPoints({}); setAbsent(new Set()); setDirty(true); setFit(null); setActive(landmarks[0]?.name ?? ""); }} disabled={!count}>Clear all</button>
+            <button className="btn small ghost" onClick={() => { setPoints({}); setAbsent(new Set()); setDirty(true); setSuggested(false); setFit(null); setActive(landmarks[0]?.name ?? ""); }} disabled={!count}>Clear all</button>
+            {suggestion && !calibration && !suggested && <button className="btn small ghost" onClick={() => fillIn(suggestion)}>Use the court we found</button>}
             <button className="btn small primary" onClick={() => void save()} disabled={busy || count < 4 || !dirty}>{busy ? "Fitting…" : "Save calibration"}</button>
           </div>
         )}

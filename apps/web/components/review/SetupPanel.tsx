@@ -7,12 +7,12 @@ import CameraView from "@/components/review/CameraView";
 import CalibrationEditor from "@/components/review/CalibrationEditor";
 import WhoIsWho from "@/components/review/WhoIsWho";
 import { uploadVideo } from "@/components/NewMatchDialog";
-import { api, type AuditRow, type Calibration, type Correction, type Landmark, type Match, type Run, type Track } from "@/lib/api";
+import { api, type AuditRow, type Calibration, type Correction, type CourtSuggestion, type Landmark, type Match, type Run, type Track } from "@/lib/api";
 import { CAMERA_LABEL, STAGE_LABEL, clock, dateTime, fileSize } from "@/lib/format";
 import { useLoad } from "@/lib/useLoad";
 
 type Props = {
-  match: Match; videoUrl: string | null; playhead: number; calibration: Calibration | null; landmarks: Landmark[]; tracks: Track[];
+  match: Match; videoUrl: string | null; playhead: number; calibration: Calibration | null; suggestion: CourtSuggestion | null; landmarks: Landmark[]; tracks: Track[];
   canEdit: boolean; isOwner: boolean; onChanged: () => void; onSeek: (ms: number) => void;
 };
 const STAGES = ["ingest", "quality", "calibration", "players", "ball", "rallies", "shots", "analytics"];
@@ -24,7 +24,7 @@ const ACTIONS: Record<string, string> = {
   "correction.reviewed": "Correction reviewed",
 };
 
-export default function SetupPanel({ match, videoUrl, playhead, calibration, landmarks, tracks, canEdit, isOwner, onChanged, onSeek }: Props) {
+export default function SetupPanel({ match, videoUrl, playhead, calibration, suggestion, landmarks, tracks, canEdit, isOwner, onChanged, onSeek }: Props) {
   const router = useRouter();
   const runs = useLoad<Run[]>(`/matches/${match.id}/runs`, match.status === "processing" || match.status === "queued" ? 3000 : null);
   const history = useLoad<AuditRow[]>(`/matches/${match.id}/history`);
@@ -56,7 +56,7 @@ export default function SetupPanel({ match, videoUrl, playhead, calibration, lan
 
       <article className="panel span-12" id="mark-court">
         <header><p className="eyebrow">1 · Court calibration{match.camera_unsteady ? " · not needed, the camera moves" : ""}</p><span className="chip">{calibration ? `${calibration.quality} · ${calibration.source}` : "not calibrated"}</span></header>
-        <CalibrationEditor key={match.id} oneSide={match.view === "one_side"} matchId={match.id} videoUrl={videoUrl} playhead={playhead} calibration={calibration} landmarks={landmarks}
+        <CalibrationEditor key={match.id} oneSide={match.view === "one_side"} matchId={match.id} videoUrl={videoUrl} playhead={playhead} calibration={calibration} suggestion={suggestion} landmarks={landmarks}
           canEdit={canEdit} onSaved={() => onChanged()} />
       </article>
 
