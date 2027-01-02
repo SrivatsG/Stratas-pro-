@@ -27,14 +27,16 @@ class FakePerception:
         self.max_players: list = []
         self.windows: list = []
         self.waits: list = []
+        self.singles: list = []
 
     def __call__(self, video_path: Path, *, models_file, homography, out_dir, device, progress, max_players=None, window=None,
-                 wait_for_court=False) -> dict:
+                 wait_for_court=False, singles=False) -> dict:
         self.calls += 1
         self.homographies.append(homography)
         self.max_players.append(max_players)
         self.windows.append(window)
         self.waits.append(wait_for_court)
+        self.singles.append(singles)
         progress("players", 0.5)
         if self.error is not None:
             raise self.error

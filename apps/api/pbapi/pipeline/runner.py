@@ -382,7 +382,8 @@ def process(ctx: WorkerContext, db: Session, job: Job) -> None:
             homography = analytics.trusted_homography(db, match)      # None when the camera moves: it would drop real players as "off court"
             hold = {"wait_for_court": True} if homography is None and not run.manifest.get("without_court") else {}
             result = ctx.perception(video_path, models_file=ctx.settings.models_file, homography=homography, out_dir=work_dir / "out",
-                                    device=ctx.settings.device, progress=progress, max_players=max(1, len(match.players_in_view)), **part, **hold)
+                                    device=ctx.settings.device, progress=progress, max_players=max(1, len(match.players_in_view)),
+                                    singles=match.format == "singles", **part, **hold)
             if match.camera_unsteady:
                 stages = result["stages"]
                 stages["calibration"].update(status="skipped", detail="not used: the camera moves, so a court marked on one frame does not fit the others")
