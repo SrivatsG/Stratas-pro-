@@ -37,7 +37,7 @@ from . import court, features as F_
 STAGES = ("calibration", "players", "ball", "rallies", "shots")
 COMPONENT_KEYS = ("court_calibration", "player_detection", "player_tracking", "ball_tracking", "rally_segmentation",
                   "contact_spotting", "shot_classification")
-OPTION_DEFAULTS = {"target_fps": 30.0, "batch_size": 4, "court_frames": 15, "ball_stride": 3, "hitter_min_confidence": 0.5,
+OPTION_DEFAULTS = {"target_fps": 30.0, "batch_size": 4, "court_frames": 15, "court_line_frames": 6, "ball_stride": 3, "hitter_min_confidence": 0.5,
                    # describe each track's clothing so a coach can name each player once and the rest follows
                    "describe_players": True,
                    # without trained rally / contact models, propose rallies and shot times from paddle sounds
@@ -179,6 +179,18 @@ class VideoFrames:
 
 
 # ---------- stages ----------
+
+def suggest_court(video: VideoFrames, count: int) -> dict | None:
+    """The court found from its painted lines (no trained model), for a person to check. None when unsure or the camera moves."""
+    from .components import court_lines
+
+    frames = video.sample(count + 2)[1:-1]                        # not the very first and last: often someone at the camera
+    found = court_lines.agree_on_court([image for _, image in frames]) if len(frames) >= 2 else None
+    if found is None:
+        return None
+    return {"landmarks": found["landmarks"], "homography": found["homography"].tolist(), "frame_ms": video.time_ms(frames[found["frame"]][0]),
+            "score": found["score"], "agree": found["agree"], "frames": found["frames"], "version": court_lines.VERSION}
+
 
 def calibrate(video: VideoFrames, checkpoint: Path, device, count: int) -> dict | None:
     """Court landmarks from the keypoint model, pooled over frames spread through the video (per-landmark median)."""
@@ -380,8 +392,9 @@ def _shift(result: dict, by_ms: int) -> None:
         rally["start_ms"], rally["end_ms"] = rally["start_ms"] + by_ms, rally["end_ms"] + by_ms
     for event in result["events"]:
         event["timestamp_ms"] += by_ms
-    if result["calibration"]:
-        result["calibration"]["frame_ms"] += by_ms
+    for found in (result["calibration"], result["court_suggestion"]):
+        if found:
+            found["frame_ms"] += by_ms
 
 
 def run_video(video_path: Path, *, models_file: Path | None = None, models: dict | None = None, homography: list | None = None,
@@ -411,7 +424,7 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
     model_seconds = 0.0
     result: dict = {"video": {"fps": round(video.fps, 3), "frame_count": video.n, "width": video.width, "height": video.height,
                               "source_fps": round(video.src_fps, 3), "frame_step": video.step},
-                    "stages": stages, "calibration": None, "tracks": [], "ball": None, "rallies": [], "events": [], "files": files,
+                    "stages": stages, "calibration": None, "court_suggestion": None, "tracks": [], "ball": None, "rallies": [], "events": [], "files": files,
                     "device": dev.type, "gpu_seconds": 0.0}
 
     def timed(name: str, fn):
@@ -444,6 +457,14 @@ def run_video(video_path: Path, *, models_file: Path | None = None, models: dict
                 stages["calibration"].update(status="failed", detail="the court model could not find enough landmarks; calibrate by hand")
         else:
             stages["calibration"]["detail"] = "no court model configured; calibrate by hand in the review workspace"
+            if options["court_line_frames"]:
+                found = timed("calibration", lambda: suggest_court(video, int(options["court_line_frames"])))
+                model_seconds -= stages["calibration"]["seconds"]                # no model and no GPU in this
+                if found is not None:
+                    result["court_suggestion"] = found
+                    stages["calibration"].update(status="skipped", detail="a court was found from its lines; check it and save it in the review workspace")
+                elif stages["calibration"]["status"] != "failed":
+                    stages["calibration"].update(status="skipped", detail="no court could be found from its lines; calibrate by hand in the review workspace")
 
         # 2. players
         report("players", 0.0)

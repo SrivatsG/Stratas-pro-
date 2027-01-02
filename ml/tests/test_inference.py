@@ -217,7 +217,9 @@ def test_run_video_without_calibration_still_tracks(tmp_path, monkeypatch):
     result = inference.run_video(video_path, models={"player_detection": "pretrained", "options": {"target_fps": 15}}, out_dir=tmp_path / "o",
                                  device="cpu")
     assert result["video"]["frame_step"] == 2 and result["stages"]["players"]["status"] == "done" and len(result["tracks"]) == 4
-    assert "calibrate by hand" in result["stages"]["calibration"]["detail"]
+    # the painted lines give a court to check, but it is only offered: nothing is worked out from it
+    assert "check it and save it" in result["stages"]["calibration"]["detail"] and result["stages"]["calibration"]["status"] == "skipped"
+    assert len(result["court_suggestion"]["landmarks"]) >= 6 and result["calibration"] is None
     # no trained timeline models: the paddle-sound fallback is tried, and says why it could not run on a silent clip
     assert result["stages"]["rallies"]["detail"].startswith("no rally or contact model configured")
     assert "no audio track" in result["stages"]["rallies"]["detail"] and result["stages"]["rallies"]["status"] == "skipped"
@@ -386,8 +388,8 @@ def test_video_frames_window(tmp_path):
 
 def test_times_in_a_part_are_times_in_the_file():
     result = {"tracks": [{"points": [[0, 1, 2, 3, 4, 0.9]]}], "ball": {"points": [[10, 5, 5, 0.5]]}, "rallies": [{"start_ms": 1, "end_ms": 2}],
-              "events": [{"timestamp_ms": 3}], "calibration": {"frame_ms": 4}}
+              "events": [{"timestamp_ms": 3}], "calibration": {"frame_ms": 4}, "court_suggestion": {"frame_ms": 5}}
     inference._shift(result, 1000)
     assert result["tracks"][0]["points"] == [[1000, 1, 2, 3, 4, 0.9]] and result["ball"]["points"][0][0] == 1010
     assert result["rallies"] == [{"start_ms": 1001, "end_ms": 1002}] and result["events"][0]["timestamp_ms"] == 1003
-    assert result["calibration"]["frame_ms"] == 1004
+    assert result["calibration"]["frame_ms"] == 1004 and result["court_suggestion"]["frame_ms"] == 1005
