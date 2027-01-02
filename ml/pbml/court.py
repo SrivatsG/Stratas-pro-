@@ -44,6 +44,11 @@ COURT_POINTS = np.array([[x, y] for _, x, y in LANDMARKS], dtype=np.float64)
 # Valid for a camera behind a baseline (the image mirror is the court mirror x -> -x).
 HFLIP_PERMUTATION = [1, 0, 3, 2, 5, 4, 7, 6, 8, 9, 10, 11]
 
+# The same spot when the court is looked at from its other end.
+TURNED_ROUND = {"near_left_corner": "far_right_corner", "near_right_corner": "far_left_corner", "near_kitchen_left": "far_kitchen_right",
+                "near_kitchen_right": "far_kitchen_left", "near_centre_baseline": "far_centre_baseline", "near_centre_kitchen": "far_centre_kitchen"}
+TURNED_ROUND |= {b: a for a, b in TURNED_ROUND.items()}
+
 
 def project(h: np.ndarray, pts: np.ndarray) -> np.ndarray:
     """Apply a 3x3 homography to an (N, 2) array of points."""

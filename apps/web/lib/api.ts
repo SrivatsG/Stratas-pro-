@@ -91,6 +91,8 @@ export type Positions = { calibrated: boolean; image: { width: number; height: n
   tracks: { track_id: string; label: string; match_player_id: string | null; points: number[][]; court: number[][] | null }[] };
 export type Calibration = { id: string; source: string; landmarks: Record<string, [number, number]>; image_width: number; image_height: number;
   frame_ms: number | null; n_points: number; mean_px: number | null; max_px: number | null; mean_m: number | null; quality: string; created_at: string; lines: number[][][] | null };
+/** A court the last run found from its painted lines. Nothing uses it until a person saves it. */
+export type CourtSuggestion = Pick<Calibration, "landmarks" | "image_width" | "image_height"> & { frame_ms: number; lines: number[][][]; agree: number; frames: number };
 export type Landmark = { name: string; label: string; court_xy_m: [number, number] };
 export type Correction = { id: string; object_type: string; object_id: string; field: string; original_value: string | null; corrected_value: string | null; reason: string | null; user_name: string | null; review_status: string; created_at: string };
 export type AuditRow = { id: string; action: string; object_type: string | null; object_id: string | null; detail: Record<string, unknown>; match_id: string | null; actor: string; created_at: string };
