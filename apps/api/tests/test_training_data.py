@@ -49,6 +49,7 @@ def _package(app, name, tmp_path):
 
 
 def test_a_package_is_readable_and_every_hitter_is_found(coach, app, tmp_path):
+    pytest.importorskip("torch", reason="needs the ML runtime: pip install -e ml[train]")
     from pbml.components.shot_classification import MODEL_DEFAULTS, build_shots
     from pbml.datasets import SequenceItem, load_split
     from pbml.features import MatchFeatures
