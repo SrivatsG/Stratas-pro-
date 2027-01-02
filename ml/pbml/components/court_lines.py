@@ -201,3 +201,140 @@ def _candidates(lines: np.ndarray, width: int, height: int, p: dict) -> np.ndarr
             hs = base @ to_unit
             out.append(hs[_possible(hs, width, height, p)])
     return np.concatenate(out)
+
+
+# ---------- how well a court fits ----------
+
+class _Evidence:
+    """Distance to the nearest found line piece running the same way, looked up per direction."""
+
+    BINS = 18
+
+    def __init__(self, segments: np.ndarray, width: int, height: int):
+        import cv2
+
+        self.width, self.height = width, height
+        angle = np.degrees(np.arctan2(segments[:, 3] - segments[:, 1], segments[:, 2] - segments[:, 0])) % 180
+        maps = []
+        for k in range(self.BINS):
+            away = np.abs((angle - (k + 0.5) * 180 / self.BINS + 90) % 180 - 90)
+            canvas = np.full((height, width), 255, np.uint8)
+            for s in segments[away <= 12]:
+                cv2.line(canvas, *(tuple(int(round(v)) for v in q) for q in (s[:2], s[2:])), 0, 1)
+            maps.append(cv2.distanceTransform(canvas, cv2.DIST_L2, 3) if (canvas == 0).any() else np.full((height, width), 999, np.float32))
+        self.maps = np.stack(maps)
+
+    def distance(self, at: np.ndarray, direction: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(distances, in the picture?) for positions (..., 2) on lines running along `direction` (..., 2)."""
+        finite = np.isfinite(at).all(axis=-1) & np.isfinite(direction).all(axis=-1)
+        x, y = (np.where(finite, at[..., i], -1).clip(-10, 99_999).round().astype(int) for i in (0, 1))
+        inside = finite & (x >= 2) & (y >= 2) & (x < self.width - 2) & (y < self.height - 2)
+        k = (np.degrees(np.arctan2(np.where(finite, direction[..., 1], 0), np.where(finite, direction[..., 0], 1))) % 180 / (180 / self.BINS)).astype(int) % self.BINS
+        out = np.full(x.shape, np.inf)
+        out[inside] = self.maps[k[inside], y[inside], x[inside]]
+        return out, inside
+
+
+def _samples(a, b, step: float) -> np.ndarray:
+    n = max(3, int(np.hypot(b[0] - a[0], b[1] - a[1]) / step))
+    return np.linspace(a, b, n + 2)[1:-1]
+
+
+def _score(hs: np.ndarray, seen: _Evidence, p: dict, step: float = 0.4, detail: bool = False):
+    """0..1 per court: the share of its visible lines lying on found lines, less the lines found where a court has none."""
+    found, size = [], []
+    for _, a, b in PARTS:
+        at, _ = _project(hs, _samples(a, b, step))
+        ends, _ = _project(hs, np.array([a, b]))
+        away, inside = seen.distance(at, np.gradient(at, axis=1))
+        hit = (away <= p["hit_px"]) & inside
+        n = inside.sum(axis=1)
+        enough = inside.mean(axis=1) >= 0.15
+        found.append(np.where(enough, hit.sum(axis=1) / np.maximum(n, 1), np.nan))
+        long = np.nan_to_num(np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1), posinf=0) * inside.mean(axis=1)
+        size.append(np.sqrt(np.minimum(long, seen.width)) * enough)
+    found, size = np.stack(found, axis=1), np.stack(size, axis=1)
+    share = np.nansum(found * size, axis=1) / np.maximum(size.sum(axis=1), 1e-9)
+    extra, tried = np.zeros(len(hs)), np.zeros(len(hs))
+    for a, b in EMPTY:
+        at, _ = _project(hs, _samples(a, b, step))
+        away, inside = seen.distance(at, np.gradient(at, axis=1))
+        extra += ((away <= p["hit_px"]) & inside).sum(axis=1)
+        tried += inside.sum(axis=1)
+    visible = (size > 0).sum(axis=1)
+    score = share - 0.35 * extra / np.maximum(tried, 1) - 0.06 * np.maximum(0, 7 - visible)
+    return (score, found) if detail else score
+
+
+def _refine(h: np.ndarray, segs: np.ndarray) -> np.ndarray:
+    """Move the court by a few pixels so that its lines run through the middle of the found ones."""
+    mid = segs.reshape(-1, 2, 2).mean(axis=1)
+    d = segs[:, 2:] - segs[:, :2]
+    length = np.hypot(*d.T)
+    d = d / length[:, None]
+    for reach in (6.0, 4.0, 3.0):
+        model_lines, rows = [], []
+        for _, a, b in PARTS:
+            ends, _ = _project(h[None], np.array([a, b]))
+            p0, p1 = ends[0]
+            run = p1 - p0
+            full = np.hypot(*run)
+            if not np.isfinite(full) or full < 5:
+                continue
+            run = run / full
+            normal = np.array([-run[1], run[0]])
+            off, pos = (mid - p0) @ normal, (mid - p0) @ run
+            close = (np.abs(off) <= reach) & (np.abs(d @ run) > 0.985) & (pos > -length / 2) & (pos < full + length / 2)
+            if length[close].sum() < 0.15 * min(full, 200):
+                continue
+            # court line through (a, b), and the picture points that should lie on it
+            line = np.cross([*a, 1.0], [*b, 1.0])
+            pts = segs[close].reshape(-1, 2)
+            model_lines.append(np.repeat((line / np.hypot(*line[:2]))[None], len(pts), axis=0))
+            rows.append(np.column_stack([pts, np.repeat(np.sqrt(length[close]), 2)]))
+        if len(rows) < 4:
+            return h
+        target, data = np.concatenate(model_lines), np.concatenate(rows)
+        moved = _fit_lines(h, target, data[:, :2], data[:, 2])
+        if moved is None:
+            return h
+        h = moved
+    return h
+
+
+def _fit_lines(h: np.ndarray, court_lines: np.ndarray, pts: np.ndarray, weight: np.ndarray) -> np.ndarray | None:
+    """Court -> picture that puts each picture point on its court line (a few Gauss-Newton steps on pixel distances)."""
+    h = h / h[2, 2]
+    scale = weight / weight.sum()
+
+    def miss(v):
+        m = np.append(v, 1.0).reshape(3, 3)
+        try:
+            lines = court_lines @ np.linalg.inv(m)               # lines map with the inverse transpose
+        except np.linalg.LinAlgError:
+            return None
+        return ((lines[:, :2] * pts).sum(axis=1) + lines[:, 2]) / np.hypot(*lines[:, :2].T)
+
+    v = h.ravel()[:8].copy()
+    for _ in range(8):
+        r = miss(v)
+        if r is None or not np.isfinite(r).all():
+            return None
+        steps = np.maximum(np.abs(v), 1e-4) * 1e-5
+        jac = []
+        for i in range(8):
+            w = v.copy()
+            w[i] += steps[i]
+            moved = miss(w)
+            if moved is None:
+                return None
+            jac.append((moved - r) / steps[i])
+        jac = np.array(jac).T
+        sw = np.sqrt(scale * np.minimum(1.0, 2.0 / np.maximum(np.abs(r), 1e-9)))[:, None]      # far-off points count for less
+        norm = np.linalg.norm(jac * sw, axis=0) + 1e-12
+        delta = np.linalg.lstsq(jac * sw / norm, -r * sw[:, 0], rcond=1e-6)[0] / norm
+        v += delta
+        if np.abs(delta / np.maximum(np.abs(v), 1e-6)).max() < 1e-7:
+            break
+    out = np.append(v, 1.0).reshape(3, 3)
+    return out if np.isfinite(out).all() and abs(np.linalg.det(out)) > 1e-12 else None
