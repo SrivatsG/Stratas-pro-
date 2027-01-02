@@ -338,3 +338,139 @@ def _fit_lines(h: np.ndarray, court_lines: np.ndarray, pts: np.ndarray, weight: 
             break
     out = np.append(v, 1.0).reshape(3, 3)
     return out if np.isfinite(out).all() and abs(np.linalg.det(out)) > 1e-12 else None
+
+
+def _camera_side_first(h: np.ndarray) -> np.ndarray:
+    """Turn the court round so that "near" is the baseline closest to the camera (or, seen straight from above, the lowest, then the leftmost)."""
+    at, depth = _project(h[None], np.array([(0.0, 0.0), (0.0, LENGTH)]))
+    near, far = np.abs(depth[0])
+    (x0, y0), (x1, y1) = at[0]
+    if abs(near - far) > 0.05 * max(near, far):
+        turned = near > far
+    elif abs(y0 - y1) > 0.5 * abs(x0 - x1):
+        turned = y0 < y1
+    else:
+        turned = x0 > x1
+    return turned_round(h) if turned else h
+
+
+def _measured_landmarks(h: np.ndarray, segments: np.ndarray, p: dict) -> dict[str, np.ndarray]:
+    """Where the lines themselves cross in the picture, each line fitted on its own from the pieces found near it.
+
+    Points taken from the fitted court would always agree with it perfectly. These do not know about each other, so the
+    error the app measures when a person saves them says something about how well the court really fits."""
+    d = segments[:, 2:] - segments[:, :2]
+    length = np.hypot(*d.T)
+    d = d / length[:, None]
+    lines: dict[tuple[str, float], list] = {}
+    for _, a, b in PARTS:
+        key = ("x", a[0]) if a[0] == b[0] else ("y", a[1])
+        ends = _project(h[None], np.array([a, b]))[0][0]
+        run = ends[1] - ends[0]
+        full = np.hypot(*run)
+        if not np.isfinite(full) or full < 5:
+            continue
+        run = run / full
+        normal = np.array([-run[1], run[0]])
+        close = (np.abs((segments.reshape(-1, 2, 2) - ends[0]) @ normal).max(axis=1) <= p["hit_px"]) & (np.abs(d @ run) > 0.985)
+        pos = (segments.reshape(-1, 2, 2).mean(axis=1) - ends[0]) @ run
+        close &= (pos > 0) & (pos < full)
+        if length[close].sum() >= p["min_side_px"]:
+            lines.setdefault(key, []).append((segments[close], length[close]))
+    fitted = {}
+    for key, parts in lines.items():
+        pts = np.concatenate([s for s, _ in parts]).reshape(-1, 2)
+        weight = np.repeat(np.concatenate([w for _, w in parts]), 2)
+        centre = np.average(pts, axis=0, weights=weight)
+        normal = np.linalg.svd((pts - centre) * np.sqrt(weight)[:, None])[2][-1]
+        fitted[key] = np.array([*normal, -normal @ centre])
+    out = {}
+    for name, x, y in court.LANDMARKS:
+        if ("x", x) in fitted and ("y", y) in fitted:
+            v = np.cross(fitted[("x", x)], fitted[("y", y)])
+            at = v[:2] / v[2] if abs(v[2]) > 1e-9 else np.full(2, np.inf)
+            if np.linalg.norm(at - _project(h[None], np.array([[x, y]]))[0][0, 0]) <= 3 * p["hit_px"]:
+                out[name] = at
+    return out
+
+
+def turned_round(h: np.ndarray) -> np.ndarray:
+    """The same court with its near and far ends swapped."""
+    return h @ np.array([[-1.0, 0, 0], [0, -1.0, LENGTH], [0, 0, 1.0]])
+
+
+def find_court(image_rgb: np.ndarray, params: dict | None = None) -> dict | None:
+    """{"homography" (court metres -> pixels of `image_rgb`), "landmarks" {name: [x, y]} measured where two seen lines cross,
+    "score" 0..1, "lines_found", "lines_visible"}, or None when no court fits well enough."""
+    import cv2
+
+    p = {**DEFAULTS, **(params or {})}
+    full_h, full_w = image_rgb.shape[:2]
+    scale = min(1.0, p["work_px"] / max(full_w, full_h))
+    small = cv2.resize(image_rgb, (round(full_w * scale), round(full_h * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else image_rgb
+    height, width = small.shape[:2]
+    segments = find_segments(small, p)
+    lines = merge_lines(segments, p["max_lines"])
+    if len(lines) < 4:
+        return None
+    seen = _Evidence(segments, width, height)
+    hs = _candidates(lines, width, height, p)
+    if not len(hs):
+        return None
+    score = np.concatenate([_score(part, seen, p, step=0.8) for part in np.array_split(hs, max(1, len(hs) // 4000))])
+    order = np.argsort(-score)[:p["refine"] * 4]
+    fitted = np.stack([_refine(h, segments) for h in hs[order[:p["refine"]]]])
+    fitted = np.concatenate([fitted[_possible(fitted, width, height, p)], hs[order]])       # fitting can pull a wrong court out of shape
+    score, found = _score(fitted, seen, p, step=0.2, detail=True)
+    at, _ = _project(fitted, CORNERS)
+    at = at.clip([0, 0], [width, height])
+    area = 0.5 * np.abs((at[..., 0] * np.roll(at[..., 1], -1, axis=1) - np.roll(at[..., 0], -1, axis=1) * at[..., 1]).sum(axis=1)) / (width * height)
+    score = np.where(area > 0.01, score, 0)
+    if score.max() < p["min_score"]:
+        return None
+    close = score >= score.max() - p["size_margin"]
+    best = int(np.argmax(np.where(close, score + 0.5 * np.minimum(area, 0.5), -1)))
+    h = _camera_side_first(np.diag([1 / scale, 1 / scale, 1.0]) @ fitted[best])
+    h = h / h[2, 2]
+    measured = {name: at / scale for name, at in _measured_landmarks(np.diag([scale, scale, 1.0]) @ h, segments, p).items()}
+    measured = {name: at for name, at in measured.items() if (at >= 0).all() and at[0] < full_w and at[1] < full_h}
+    if len(measured) < 4:
+        return None
+    return {"homography": h, "score": round(float(score[best]), 3),
+            "landmarks": {name: [round(float(x), 1), round(float(y), 1)] for name, (x, y) in measured.items()},
+            "lines_visible": int(np.isfinite(found[best]).sum()), "lines_found": int((np.nan_to_num(found[best]) >= 0.5).sum())}
+
+
+def _apart(a: np.ndarray, b: np.ndarray, width: int, height: int) -> float:
+    """How far apart two courts lie in the picture: mean distance of their visible landmarks, in picture widths."""
+    pa, pb = (_project(h[None], court.COURT_POINTS)[0][0] for h in (a, b))
+    inside = ((pa >= 0) & (pa < [width, height])).all(axis=1)
+    return float(np.linalg.norm(pa - pb, axis=1)[inside].mean()) / max(width, height) if inside.sum() >= 4 else np.inf
+
+
+def agree_on_court(frames: list[np.ndarray], params: dict | None = None) -> dict | None:
+    """The court that most of the frames show in the same place (a camera that stands still), or None.
+
+    Players and shadows can hide the lines or look like some, but not the same way at different moments, so one
+    wrong find does not get through. Same result as `find_court`, plus "frame" (index into `frames`), "agree" and "frames"."""
+    p = {**DEFAULTS, **(params or {})}
+    pictures = list(frames)
+    if len(frames) >= 5:
+        pictures.append(np.median(np.stack(frames), axis=0).astype(np.uint8))       # the players mostly vanish from this one
+    finds = [find_court(picture, p) for picture in pictures]
+    height, width = pictures[0].shape[:2]
+    best: list[int] = []
+    for i, one in enumerate(finds):
+        if one is None:
+            continue
+        group = [j for j, other in enumerate(finds) if other is not None
+                 and (i == j or _apart(one["homography"], other["homography"], width, height) <= p["agree_px"])]
+        if (len(group), one["score"]) > (len(best), finds[best[0]]["score"] if best else 0):
+            best = [i, *(j for j in group if j != i)]
+    if len(best) < max(2, p["min_agree"] * len(pictures)):
+        return None
+    top = max(best, key=lambda j: finds[j]["score"])
+    if finds[top]["score"] < p["min_best_score"]:
+        return None
+    shown = top if top < len(frames) else max((j for j in best if j < len(frames)), key=lambda j: finds[j]["score"], default=0)
+    return {**finds[top], "frame": shown, "agree": len(best), "frames": len(pictures)}
